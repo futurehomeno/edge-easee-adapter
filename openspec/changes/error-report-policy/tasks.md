@@ -22,3 +22,4 @@
 - [x] 5.2 Test and code: a deferred failure's report names no charger serial, coded or not
 - [x] 5.3 Test and code: an unmapped phase mode is coded `unavailable` with the details in the cause
 - [x] 5.4 Drop the Sub-Minimum Current Pauses delta, superseded by `offered-current-normal-path`; state that a report request still waits for the framework service's lock during a command's controller call
+- [x] 5.5 Test and code: a deferred failure whose `resp_to` does not parse is logged, not reported (cliffhanger #295 returns no report)

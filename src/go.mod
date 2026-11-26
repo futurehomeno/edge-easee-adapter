@@ -3,7 +3,7 @@ module github.com/futurehomeno/edge-easee-adapter
 go 1.26.0
 
 require (
-	github.com/futurehomeno/cliffhanger v1.5.6-0.20261125115807-4a5e15820840
+	github.com/futurehomeno/cliffhanger v1.5.6-0.20261126021632-df29ac27d08c
 	github.com/futurehomeno/fimpgo v1.18.2-0.20261125115615-b8bad7dcc35b
 	github.com/google/go-cmp v0.7.0
 	github.com/michalkurzeja/go-clock v1.0.2

@@ -464,6 +464,10 @@ func (c *controller) answer(cmd *chargerCommand, err error) {
 	}
 
 	report := router.NewErrorReport(cmd.request, fmt.Errorf("deferred %s: %w", cmd, err))
+	if report == nil {
+		return
+	}
+
 	if pubErr := c.publish(report.Addr, report.Payload); pubErr != nil {
 		log.Errorf("[%s] Publish error report err: %v", c.chargerID, pubErr)
 	}

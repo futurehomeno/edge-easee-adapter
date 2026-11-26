@@ -5,7 +5,8 @@ A start, stop, offered current or phase mode command whose write the per-charger
 deferred is answered as accepted when it is stored. When Easee later refuses that write, the adapter
 SHALL publish one `evt.error.report` for that command: its `corid` SHALL be the command's `uid`, its
 value the failure's error code, and it SHALL be sent to the command's `resp_to` topic when set,
-otherwise to the command's service on `mt:evt`. Its `msg` SHALL NOT name the charger serial. The
+otherwise to the command's service on `mt:evt`. When `resp_to` is set but is not a valid topic, no
+report SHALL be sent and the failure SHALL be logged instead. Its `msg` SHALL NOT name the charger serial. The
 failure SHALL be logged once, by that report. A write displaced from the channel by a newer command
 is not reported.
 
@@ -16,6 +17,10 @@ is not reported.
 #### Scenario: a deferred write fails without a code
 - **WHEN** a deferred write fails because no access token can be had
 - **THEN** the `evt.error.report` carries `internal` and its `msg` does not name the charger serial
+
+#### Scenario: a deferred write whose command carries an invalid resp_to
+- **WHEN** a deferred write fails and its command's `resp_to` is `pt:j1/not-a-topic`
+- **THEN** no `evt.error.report` is published and the adapter keeps running
 
 #### Scenario: a displaced write
 - **WHEN** a deferred write is replaced in the channel by a newer command before it is sent

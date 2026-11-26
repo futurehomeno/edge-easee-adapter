@@ -4489,12 +4489,18 @@ func TestController_EndSession_ForgetsTheSlowStart(t *testing.T) {
 
 // A write the channel deferred was answered as accepted; Easee refusing it later answers the command again, with its corid.
 // The report's sentence names no charger serial, also when the failure carries no code.
+// A resp_to that does not parse gets no report: the failure is only logged.
 func TestController_DeferredFailureAnswersTheCommand(t *testing.T) {
-	for code, failure := range map[fimptype.ErrorCodeT]error{
-		fimptype.ErrorCodeDeviceRefused: router.NewError(fimptype.ErrorCodeDeviceRefused, "Easee refused the request", nil),
-		fimptype.ErrorCodeInternal:      errors.New("get token err: not logged in"),
+	for name, tc := range map[string]struct {
+		failure error
+		respTo  string
+		code    fimptype.ErrorCodeT
+	}{
+		"device_refused":     {failure: router.NewError(fimptype.ErrorCodeDeviceRefused, "Easee refused the request", nil), code: fimptype.ErrorCodeDeviceRefused},
+		"internal":           {failure: errors.New("get token err: not logged in"), code: fimptype.ErrorCodeInternal},
+		"unparsable resp_to": {failure: errors.New("get token err: not logged in"), respTo: "pt:j1/not-a-topic"},
 	} {
-		t.Run(code.Str(), func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			clk := clock.Mock(time.Date(2026, time.September, 20, 1, 0, 0, 0, time.UTC))
 			t.Cleanup(clock.Restore)
 
@@ -4506,7 +4512,9 @@ func TestController_DeferredFailureAnswersTheCommand(t *testing.T) {
 
 			clientMock := mockapi.NewClient(t)
 			clientMock.On("UpdateDynamicCurrent", "test-charger", float64(10)).Return(nil).Once()
-			clientMock.On("UpdateDynamicCurrent", "test-charger", float64(12)).Return(failure).Once()
+			failed := make(chan struct{})
+			clientMock.On("UpdateDynamicCurrent", "test-charger", float64(12)).Return(tc.failure).Once().
+				Run(func(mock.Arguments) { close(failed) })
 
 			sessionStorage := mockeddb.NewChargingSessionStorage(t)
 			keepUserStop(sessionStorage)
@@ -4528,6 +4536,7 @@ func TestController_DeferredFailureAnswersTheCommand(t *testing.T) {
 				Addr:    addr,
 				Payload: fimpgo.NewIntMessage(chargepoint.CmdCurrentSessionSetCurrent, chargepoint.Chargepoint, 12, nil, nil, nil),
 			}
+			request.Payload.ResponseToTopic = tc.respTo
 
 			ctrl.Bind(request)
 			require.NoError(t, ctrl.SetChargepointOfferedCurrent(12))
@@ -4535,10 +4544,18 @@ func TestController_DeferredFailureAnswersTheCommand(t *testing.T) {
 
 			clk.Add(20 * time.Second)
 
+			if tc.code == "" {
+				<-failed
+				ctrl.Teardown()
+				assert.Empty(t, published)
+
+				return
+			}
+
 			select {
 			case msg := <-published:
 				assert.Equal(t, "evt.error.report", msg.Interface)
-				assert.Equal(t, code.Str(), msg.Value)
+				assert.Equal(t, tc.code.Str(), msg.Value)
 				assert.Equal(t, request.Payload.UID, msg.CorrelationID)
 				assert.NotContains(t, msg.Properties["msg"], "test-charger")
 			case <-time.After(5 * time.Second):
