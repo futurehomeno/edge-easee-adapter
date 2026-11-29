@@ -90,6 +90,8 @@ func (c *connector) Connectivity() *adapter.ConnectivityDetails {
 
 func (c *connector) Ping() *adapter.PingDetails {
 	if err := c.httpClient.Ping(); err != nil {
+		log.Warnf("[%s] Ping Easee cloud: %v", c.chargerID, err)
+
 		return &adapter.PingDetails{
 			Status: adapter.PingResultFailed,
 		}

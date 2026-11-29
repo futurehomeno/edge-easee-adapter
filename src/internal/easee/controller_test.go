@@ -1657,6 +1657,66 @@ func TestController_UpdateState(t *testing.T) {
 	}
 }
 
+func logged(hook *logtest.Hook, level log.Level, parts ...string) bool {
+	for _, entry := range hook.AllEntries() {
+		if entry.Level != level {
+			continue
+		}
+
+		matched := true
+		for _, part := range parts {
+			matched = matched && strings.Contains(entry.Message, part)
+		}
+
+		if matched {
+			return true
+		}
+	}
+
+	return false
+}
+
+// A refresh that fails while the stored state still holds its data keeps the stored data, but
+// the failure must be visible: the thing is then created from topology that may be stale.
+func TestController_UpdateState_LogsARefreshFailureKeptAsStoredState(t *testing.T) {
+	tests := []struct {
+		name       string
+		mockClient func(c *mockapi.Client)
+	}{
+		{
+			name: "charger config",
+			mockClient: func(c *mockapi.Client) {
+				c.On("ChargerConfig", "test-charger").Return((*model.ChargerConfig)(nil), errors.New("config down"))
+				c.On("ChargerSiteInfo", "test-charger").Return(&model.ChargerSiteInfo{RatedCurrent: 20}, nil)
+			},
+		},
+		{
+			name: "site info",
+			mockClient: func(c *mockapi.Client) {
+				c.On("ChargerConfig", "test-charger").Return(&model.ChargerConfig{DetectedPowerGridType: model.GridTypeTN3Phase, PhaseMode: 3}, nil)
+				c.On("ChargerSiteInfo", "test-charger").Return((*model.ChargerSiteInfo)(nil), errors.New("site down"))
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hook := logtest.NewLocal(log.StandardLogger())
+			t.Cleanup(hook.Reset)
+
+			clientMock := mockapi.NewClient(t)
+			tt.mockClient(clientMock)
+
+			ctrl := newTestController(t, nil, mockedcache.NewCache(t), clientMock, mockeddb.NewChargingSessionStorage(t), nil)
+
+			state := &easee.State{SupportedMaxCurrent: 20, Phases: 3, GridType: "TN", PhaseMode: 3}
+			require.NoError(t, ctrl.UpdateState("test-charger", state))
+			assert.Equal(t, &easee.State{SupportedMaxCurrent: 20, Phases: 3, GridType: "TN", PhaseMode: 3}, state)
+			assert.True(t, logged(hook, log.WarnLevel, "test-charger", " down"), "the dropped refresh error is not logged")
+		})
+	}
+}
+
 func TestController_ChargepointCurrentSessionReport(t *testing.T) {
 	t.Parallel()
 
@@ -2335,6 +2395,54 @@ func TestController_MaxCurrent(t *testing.T) {
 	current, err := ctrl.ChargepointMaxCurrentReport()
 	require.NoError(t, err)
 	assert.Equal(t, 20, current)
+}
+
+func TestController_MaxCurrent_LogsAMissingEcho(t *testing.T) {
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(hook.Reset)
+
+	cacheMock := mockedcache.NewCache(t)
+	cacheMock.On("WaitForMaxCurrent", 20, mock.AnythingOfType("time.Duration")).Return(false).Once()
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("UpdateMaxCurrent", "test-charger", float64(20)).Return(nil).Once()
+
+	ctrl := newTestController(t, nil, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), nil)
+
+	require.NoError(t, ctrl.SetChargepointMaxCurrent(20))
+	assert.True(t, logged(hook, log.WarnLevel, "test-charger", "20A"), "the missing echo is not logged")
+}
+
+func TestController_SetChargepointOfferedCurrent_LogsAMissingEcho(t *testing.T) {
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(hook.Reset)
+
+	cacheMock := mockedcache.NewCache(t)
+	cacheMock.On("MaxCurrent").Return(32, time.Time{})
+	cacheMock.On("RequestedOfferedCurrent").Return(0, time.Time{})
+	cacheMock.On("SetRequestedOfferedCurrent", 16, mock.AnythingOfType("time.Time")).Return(true)
+	cacheMock.On("WaitForOfferedCurrent", 16, mock.AnythingOfType("time.Duration")).Return(false).Once()
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("UpdateDynamicCurrent", "test-charger", float64(16)).Return(nil).Once()
+
+	ctrl := newTestController(t, nil, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), nil)
+
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(16))
+	assert.True(t, logged(hook, log.InfoLevel, "test-charger", "16A"), "the missing echo is not logged")
+}
+
+func TestConnector_Ping_LogsTheFailure(t *testing.T) {
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(hook.Reset)
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("Ping").Return(errors.New("get token err: not logged in")).Once()
+
+	connector := easee.NewConnector(mockedsignalr.NewManager(t), clientMock, "test-charger", nil, nil, nil, nil, nil)
+
+	assert.Equal(t, adapter.PingResultFailed, connector.Ping().Status)
+	assert.True(t, logged(hook, log.WarnLevel, "test-charger", "not logged in"), "the ping error is not logged")
 }
 
 func TestController_AlarmReport(t *testing.T) {

@@ -795,7 +795,9 @@ func (c *controller) SetChargepointMaxCurrent(current int) error {
 		return err
 	}
 
-	c.cache.WaitForMaxCurrent(current, c.cfgService.CurrentWaitDuration())
+	if !c.cache.WaitForMaxCurrent(current, c.cfgService.CurrentWaitDuration()) {
+		log.Warnf("[%s] Max current %dA not echoed back within %s", c.chargerID, current, c.cfgService.CurrentWaitDuration())
+	}
 
 	return nil
 }
@@ -844,12 +846,21 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 	// Taken before the write: a pause arriving during it must stay set.
 	resume := c.offeredPause.Swap(false)
 
-	_, err = c.setOfferedCurrent(current, resume)
-	if err != nil && resume && c.sessionEnds.Load() == ends {
-		c.offeredPause.Store(true)
+	confirmed, err := c.setOfferedCurrent(current, resume)
+	if err != nil {
+		if resume && c.sessionEnds.Load() == ends {
+			c.offeredPause.Store(true)
+		}
+
+		return err
 	}
 
-	return err
+	// Info, as for a start: the echo often lands after CurrentWaitDuration, and the state report shows the applied value.
+	if !confirmed {
+		log.Infof("[%s] Offered current %dA not echoed back within %s", c.chargerID, current, c.cfgService.CurrentWaitDuration())
+	}
+
+	return nil
 }
 
 // setOfferedCurrent is the shared implementation behind SetChargepointOfferedCurrent and the
@@ -1109,6 +1120,8 @@ func (c *controller) updateChargerConfigState(chargerID string, state *State) er
 			return fmt.Errorf("failed to fetch a charger config ID %s: %w", chargerID, err)
 		}
 
+		log.Warnf("[%s] Fetch charger config, stored topology kept: %v", chargerID, err)
+
 		return nil
 	}
 
@@ -1138,6 +1151,8 @@ func (c *controller) updateChargerSiteState(chargerID string, state *State) erro
 		if state.IsSiteUpdateNeeded() {
 			return fmt.Errorf("failed to fetch a charger site info ID %s: %w", chargerID, err)
 		}
+
+		log.Warnf("[%s] Fetch charger site info, stored max current kept: %v", chargerID, err)
 
 		return nil
 	}
