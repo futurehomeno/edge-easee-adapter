@@ -1682,6 +1682,7 @@ func TestController_UpdateState_LogsARefreshFailureKeptAsStoredState(t *testing.
 	tests := []struct {
 		name       string
 		mockClient func(c *mockapi.Client)
+		detected   model.GridType
 	}{
 		{
 			name: "charger config",
@@ -1696,6 +1697,7 @@ func TestController_UpdateState_LogsARefreshFailureKeptAsStoredState(t *testing.
 				c.On("ChargerConfig", "test-charger").Return(&model.ChargerConfig{DetectedPowerGridType: model.GridTypeTN3Phase, PhaseMode: 3}, nil)
 				c.On("ChargerSiteInfo", "test-charger").Return((*model.ChargerSiteInfo)(nil), errors.New("site down"))
 			},
+			detected: model.GridTypeTN3Phase,
 		},
 	}
 
@@ -1711,7 +1713,7 @@ func TestController_UpdateState_LogsARefreshFailureKeptAsStoredState(t *testing.
 
 			state := &easee.State{SupportedMaxCurrent: 20, Phases: 3, GridType: "TN", PhaseMode: 3}
 			require.NoError(t, ctrl.UpdateState("test-charger", state))
-			assert.Equal(t, &easee.State{SupportedMaxCurrent: 20, Phases: 3, GridType: "TN", PhaseMode: 3}, state)
+			assert.Equal(t, &easee.State{SupportedMaxCurrent: 20, Phases: 3, GridType: "TN", PhaseMode: 3, DetectedGridType: tt.detected}, state)
 			assert.True(t, logged(hook, log.WarnLevel, "test-charger", " down"), "the dropped refresh error is not logged")
 		})
 	}
