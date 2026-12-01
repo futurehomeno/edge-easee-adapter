@@ -846,7 +846,7 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 	// Taken before the write: a pause arriving during it must stay set.
 	resume := c.offeredPause.Swap(false)
 
-	confirmed, err := c.setOfferedCurrent(current, resume)
+	sent, confirmed, err := c.setOfferedCurrent(current, resume)
 	if err != nil {
 		if resume && c.sessionEnds.Load() == ends {
 			c.offeredPause.Store(true)
@@ -857,7 +857,7 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 
 	// Info, not Warn: the echo often lands after CurrentWaitDuration.
 	if !confirmed {
-		log.Infof("[%s] Offered current %dA not echoed back within %s", c.chargerID, c.clampToMax(current, false), c.cfgService.CurrentWaitDuration())
+		log.Infof("[%s] Offered current %dA not echoed back within %s", c.chargerID, sent, c.cfgService.CurrentWaitDuration())
 	}
 
 	return nil
@@ -871,27 +871,27 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 // The bool reports whether the charger echoed the new current back over SignalR within
 // CurrentWaitDuration; a deferred write counts as confirmed, its echo is checked by the
 // deferred send. Callers that need to know the change actually landed check it.
-func (c *controller) setOfferedCurrent(current int, force bool) (bool, error) {
+func (c *controller) setOfferedCurrent(current int, force bool) (int, bool, error) {
 	current = c.clampToMax(current, !force)
 
 	if !force && !c.pendingDiffers(current) {
 		lastValue, lastSet := c.cache.RequestedOfferedCurrent()
 
 		if clock.Since(lastSet) < c.cfgService.OfferedCurrentWaitTime() && current == lastValue {
-			return true, nil
+			return current, true, nil
 		}
 	}
 
 	sent, err := c.dispatch(chargerCommand{start: force, current: current})
 	if err != nil {
-		return false, err
+		return current, false, err
 	}
 
 	if !sent {
-		return true, nil
+		return current, true, nil
 	}
 
-	return c.cache.WaitForOfferedCurrent(current, c.cfgService.CurrentWaitDuration()), nil
+	return current, c.cache.WaitForOfferedCurrent(current, c.cfgService.CurrentWaitDuration()), nil
 }
 
 func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSettings) error {
@@ -958,7 +958,7 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 	// within OfferedCurrentWaitTime of a Stop the cached value still matches startCurrent
 	// (cache is only cleared async via the SignalR session-finished observation), and
 	// dedup-suppressing the call would leave the charger stopped.
-	confirmed, err := c.setOfferedCurrent(startCurrent, true)
+	_, confirmed, err := c.setOfferedCurrent(startCurrent, true)
 	if err != nil {
 		return errors.Join(err, c.sessionStorage.SetUserStop(c.chargerID, stoppedAt))
 	}

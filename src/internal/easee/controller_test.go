@@ -3,6 +3,7 @@ package easee_test
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1657,6 +1658,23 @@ func TestController_UpdateState(t *testing.T) {
 	}
 }
 
+// logHook removes its hook at cleanup: logtest.NewLocal on the global logger would otherwise keep it for the
+// whole package run.
+func logHook(t *testing.T) *logtest.Hook {
+	t.Helper()
+
+	logger := log.StandardLogger()
+	hooks := make(log.LevelHooks)
+
+	for level, levelHooks := range logger.Hooks {
+		hooks[level] = slices.Clone(levelHooks)
+	}
+
+	t.Cleanup(func() { logger.ReplaceHooks(hooks) })
+
+	return logtest.NewLocal(logger)
+}
+
 func logged(hook *logtest.Hook, level log.Level, parts ...string) bool {
 	for _, entry := range hook.AllEntries() {
 		if entry.Level != level {
@@ -1703,8 +1721,7 @@ func TestController_UpdateState_LogsARefreshFailureKeptAsStoredState(t *testing.
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hook := logtest.NewLocal(log.StandardLogger())
-			t.Cleanup(hook.Reset)
+			hook := logHook(t)
 
 			clientMock := mockapi.NewClient(t)
 			tt.mockClient(clientMock)
@@ -2400,8 +2417,7 @@ func TestController_MaxCurrent(t *testing.T) {
 }
 
 func TestController_MaxCurrent_LogsAMissingEcho(t *testing.T) {
-	hook := logtest.NewLocal(log.StandardLogger())
-	t.Cleanup(hook.Reset)
+	hook := logHook(t)
 
 	cacheMock := mockedcache.NewCache(t)
 	cacheMock.On("WaitForMaxCurrent", 20, mock.AnythingOfType("time.Duration")).Return(false).Once()
@@ -2416,8 +2432,7 @@ func TestController_MaxCurrent_LogsAMissingEcho(t *testing.T) {
 }
 
 func TestController_SetChargepointOfferedCurrent_LogsAMissingEcho(t *testing.T) {
-	hook := logtest.NewLocal(log.StandardLogger())
-	t.Cleanup(hook.Reset)
+	hook := logHook(t)
 
 	cacheMock := mockedcache.NewCache(t)
 	cacheMock.On("MaxCurrent").Return(32, time.Time{})
@@ -2435,11 +2450,11 @@ func TestController_SetChargepointOfferedCurrent_LogsAMissingEcho(t *testing.T) 
 }
 
 func TestController_SetChargepointOfferedCurrent_LogsTheClampedCurrentNotEchoed(t *testing.T) {
-	hook := logtest.NewLocal(log.StandardLogger())
-	t.Cleanup(hook.Reset)
+	hook := logHook(t)
 
 	cacheMock := mockedcache.NewCache(t)
-	cacheMock.On("MaxCurrent").Return(13, time.Time{})
+	cacheMock.On("MaxCurrent").Return(13, time.Time{}).Once()
+	cacheMock.On("MaxCurrent").Return(16, time.Time{})
 	cacheMock.On("RequestedOfferedCurrent").Return(0, time.Time{})
 	cacheMock.On("SetRequestedOfferedCurrent", 13, mock.AnythingOfType("time.Time")).Return(true)
 	cacheMock.On("WaitForOfferedCurrent", 13, mock.AnythingOfType("time.Duration")).Return(false).Once()
@@ -2454,8 +2469,7 @@ func TestController_SetChargepointOfferedCurrent_LogsTheClampedCurrentNotEchoed(
 }
 
 func TestConnector_Ping_LogsTheFailure(t *testing.T) {
-	hook := logtest.NewLocal(log.StandardLogger())
-	t.Cleanup(hook.Reset)
+	hook := logHook(t)
 
 	clientMock := mockapi.NewClient(t)
 	clientMock.On("Ping").Return(errors.New("get token err: not logged in")).Once()
