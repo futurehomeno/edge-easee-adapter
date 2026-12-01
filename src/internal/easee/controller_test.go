@@ -3559,6 +3559,39 @@ func TestConnector_DisconnectStopsDeferredCommandsBeforeUnregistering(t *testing
 	clientMock.AssertNotCalled(t, "UpdateDynamicCurrent", "test-charger", float64(20))
 }
 
+func TestConnector_PingFailureIsLogged(t *testing.T) {
+	hook := logtest.NewGlobal()
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("Ping").Return(router.NewError(fimptype.ErrorCodeUnauthorized, "Easee refused the credentials",
+		errors.New("GET https://api.easee.com/health: ping request failed, status code: 401")))
+
+	connector := easee.NewConnector(mockedsignalr.NewManager(t), clientMock, "test-charger", nil, nil, nil, nil, nil)
+
+	assert.Equal(t, adapter.PingResultFailed, connector.Ping().Status)
+
+	require.Len(t, hook.AllEntries(), 1)
+	assert.Contains(t, hook.LastEntry().Message, "test-charger")
+	assert.Contains(t, hook.LastEntry().Message, "GET https://api.easee.com/health")
+	assert.Contains(t, hook.LastEntry().Message, "status code: 401")
+}
+
+func TestController_UpdateState_FailedRefreshOfAKnownStateIsLogged(t *testing.T) {
+	hook := logtest.NewGlobal()
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("ChargerConfig", "test-charger").Return(nil, errors.New("config status code: 500"))
+	clientMock.On("ChargerSiteInfo", "test-charger").Return(nil, errors.New("site status code: 500"))
+
+	ctrl := newTestController(t, nil, mockedcache.NewCache(t), clientMock, mockeddb.NewChargingSessionStorage(t), nil)
+
+	require.NoError(t, ctrl.UpdateState("test-charger", &easee.State{GridType: "TN", SupportedMaxCurrent: 32}))
+
+	require.Len(t, hook.AllEntries(), 2)
+	assert.Contains(t, hook.AllEntries()[0].Message, "config status code: 500")
+	assert.Contains(t, hook.AllEntries()[1].Message, "site status code: 500")
+}
+
 func resyncConfig() *config.Config {
 	return &config.Config{PublicConfig: config.PublicConfig{OfferedCurrentWaitTime: "5s"}}
 }

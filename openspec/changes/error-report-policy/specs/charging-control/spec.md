@@ -44,7 +44,9 @@ SHALL be `unauthorized` for HTTP 401 or 403, `not_found` for 404, `rate_limited`
 status or a request that never got an answer, and `device_refused` for any other refusal. The log
 line SHALL carry the request's method and URL. A charger whose stream is not connected, or whose
 phase mode cannot be mapped, SHALL answer a report request with `unavailable`. The HTTP client
-SHALL NOT log a failure it returns: the router logs it once.
+SHALL NOT log a failure it returns: the router logs it once. A failure that no error report
+carries (a failed ping, a failed refresh of a charger configuration or site the adapter already
+holds) SHALL be logged once by the caller that drops it.
 
 #### Scenario: Easee is unreachable
 - **WHEN** `cmd.charge.stop` fails because the Easee cloud does not answer
@@ -65,3 +67,7 @@ SHALL NOT log a failure it returns: the router logs it once.
 #### Scenario: the phase mode cannot be mapped
 - **WHEN** `cmd.phase_mode.get_report` arrives for a charger whose grid type is not detected yet
 - **THEN** the error report carries `unavailable` and a sentence without the charger serial
+
+#### Scenario: a ping fails
+- **WHEN** the charger's ping request is answered 401 by Easee
+- **THEN** the ping report says failed and one log line carries the request's method, URL and status

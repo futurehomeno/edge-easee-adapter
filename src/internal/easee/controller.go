@@ -1155,6 +1155,8 @@ func (c *controller) updateChargerConfigState(chargerID string, state *State) er
 			return fmt.Errorf("failed to fetch a charger config ID %s: %w", chargerID, err)
 		}
 
+		log.Warnf("[%s] Refresh charger config failed, the stored one stays err: %v", chargerID, err)
+
 		return nil
 	}
 
@@ -1184,6 +1186,8 @@ func (c *controller) updateChargerSiteState(chargerID string, state *State) erro
 		if state.IsSiteUpdateNeeded() {
 			return fmt.Errorf("failed to fetch a charger site info ID %s: %w", chargerID, err)
 		}
+
+		log.Warnf("[%s] Refresh charger site info failed, the stored one stays err: %v", chargerID, err)
 
 		return nil
 	}

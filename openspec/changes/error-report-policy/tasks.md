@@ -1,6 +1,6 @@
 ## 1. Upgrade
 - [x] 1.1 Pin cliffhanger `v1.5.6-0.20261125115807-4a5e15820840`; build, vet and tests pass
-- [ ] 1.2 Re-pin to the cliffhanger release before merge
+- [x] 1.2 Re-pin to the cliffhanger release before merge: `v1.5.6`, with fimpgo `v1.19.0`
 
 ## 2. Codes and logging
 - [x] 2.1 Test: HTTP 401, 404, 400, 429, 500 and no answer give coded errors without URL, serial or body, and no log line
@@ -23,3 +23,4 @@
 - [x] 5.3 Test and code: an unmapped phase mode is coded `unavailable` with the details in the cause
 - [x] 5.4 Drop the Sub-Minimum Current Pauses delta, superseded by `offered-current-normal-path`; state that a report request still waits for the framework service's lock during a command's controller call
 - [x] 5.5 Test and code: a deferred failure whose `resp_to` does not parse is logged, not reported (cliffhanger #295 returns no report)
+- [x] 5.6 Test and code: a failed ping, and a failed refresh of a stored charger config or site, is logged by the caller that drops it
