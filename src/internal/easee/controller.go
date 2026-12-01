@@ -795,8 +795,9 @@ func (c *controller) SetChargepointMaxCurrent(current int) error {
 		return err
 	}
 
-	if !c.cache.WaitForMaxCurrent(current, c.cfgService.CurrentWaitDuration()) {
-		log.Warnf("[%s] Max current %dA not echoed back within %s", c.chargerID, current, c.cfgService.CurrentWaitDuration())
+	wait := c.cfgService.CurrentWaitDuration()
+	if !c.cache.WaitForMaxCurrent(current, wait) {
+		log.Warnf("[%s] Max current %dA not echoed back within %s", c.chargerID, current, wait)
 	}
 
 	return nil
