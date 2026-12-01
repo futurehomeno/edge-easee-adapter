@@ -121,7 +121,7 @@ set_ownership() {
 	# migration (and its sed on config.json) would trip over on every retry.
 	chown -R easee:futurehome "$NEW_DATA" || true
 	chown -R easee:futurehome "$NEW_LOGS" || true
-	chmod -R u=rwX,go=rX "$NEW_LOGS" || true
+	fh-drop easee chmod -R u=rwX,go=rX "$NEW_LOGS" || true
 }
 
 # Split out of set_ownership and called after migrate_state: the tree migrate.sh
@@ -137,8 +137,8 @@ set_data_modes() {
 	# they were written with. A recursive u=rwX,go=rX would widen every one of
 	# them to 0644 until the adapter's pin at boot. Symlinks (defaults) are left
 	# alone by both passes.
-	find "$NEW_DATA" -type d -exec chmod u=rwx,go=rx {} + || true
-	find "$NEW_DATA" -type f -exec chmod go-w {} + || true
+	fh-drop easee find "$NEW_DATA" -type d -exec chmod u=rwx,go=rx {} + || true
+	fh-drop easee find "$NEW_DATA" -type f -exec chmod go-w {} + || true
 
 	# secrets.json holds the adapter's OAuth tokens and must stay closed to
 	# "other" even though data/ is now world-readable. config.json.bak joins

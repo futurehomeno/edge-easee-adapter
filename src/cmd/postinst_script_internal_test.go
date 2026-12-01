@@ -86,3 +86,18 @@ func runPostinst(t *testing.T, fn string, stubs map[string]string) (out, calls s
 
 	return string(b), string(got)
 }
+
+func TestPostinst_DataModesRunAsEasee(t *testing.T) {
+	t.Parallel()
+
+	_, calls := runPostinst(t, "set_data_modes", map[string]string{
+		"chown":   "exit 0",
+		"find":    `echo "root find $*" >> "$CALLS"`,
+		"fh-drop": `echo "fh-drop $*" >> "$CALLS"`,
+		"rm":      "exit 0",
+	})
+
+	assert.NotContains(t, calls, "root find")
+	assert.Contains(t, calls, "fh-drop easee find /var/lib/futurehome/easee -type d -exec chmod u=rwx,go=rx {} +\n")
+	assert.Contains(t, calls, "fh-drop easee find /var/lib/futurehome/easee -type f -exec chmod go-w {} +\n")
+}
