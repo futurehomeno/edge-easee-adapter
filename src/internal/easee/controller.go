@@ -857,7 +857,7 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 
 	// Info, not Warn: the echo often lands after CurrentWaitDuration.
 	if !confirmed {
-		log.Infof("[%s] Offered current %dA not echoed back within %s", c.chargerID, current, c.cfgService.CurrentWaitDuration())
+		log.Infof("[%s] Offered current %dA not echoed back within %s", c.chargerID, c.clampToMax(current, false), c.cfgService.CurrentWaitDuration())
 	}
 
 	return nil

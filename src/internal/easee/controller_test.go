@@ -2434,6 +2434,25 @@ func TestController_SetChargepointOfferedCurrent_LogsAMissingEcho(t *testing.T) 
 	assert.True(t, logged(hook, log.InfoLevel, "test-charger", "16A"), "the missing echo is not logged")
 }
 
+func TestController_SetChargepointOfferedCurrent_LogsTheClampedCurrentNotEchoed(t *testing.T) {
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(hook.Reset)
+
+	cacheMock := mockedcache.NewCache(t)
+	cacheMock.On("MaxCurrent").Return(13, time.Time{})
+	cacheMock.On("RequestedOfferedCurrent").Return(0, time.Time{})
+	cacheMock.On("SetRequestedOfferedCurrent", 13, mock.AnythingOfType("time.Time")).Return(true)
+	cacheMock.On("WaitForOfferedCurrent", 13, mock.AnythingOfType("time.Duration")).Return(false).Once()
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("UpdateDynamicCurrent", "test-charger", float64(13)).Return(nil).Once()
+
+	ctrl := newTestController(t, nil, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), nil)
+
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(20))
+	assert.True(t, logged(hook, log.InfoLevel, "Offered current 13A not echoed"), "the missing echo does not name the sent current")
+}
+
 func TestConnector_Ping_LogsTheFailure(t *testing.T) {
 	hook := logtest.NewLocal(log.StandardLogger())
 	t.Cleanup(hook.Reset)
