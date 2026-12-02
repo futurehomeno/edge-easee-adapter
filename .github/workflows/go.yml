@@ -13,6 +13,10 @@ permissions:
   pull-requests: read
   checks: write
 
+# cliffhanger v1.5.6 was retagged; the public checksum database still holds its first content (issue 57).
+env:
+  GOPRIVATE: github.com/futurehomeno/*
+
 jobs:
   setup:
     runs-on: ubuntu-24.04
@@ -91,9 +95,6 @@ jobs:
       - name: Configure git for private modules
         run: |
           git config --global url."https://${{ secrets.GH_OAUTH_TOKEN }}@github.com/".insteadOf "https://github.com/"
-
-      - name: Configure Go private modules
-        run: go env -w GOPRIVATE=github.com/futurehomeno/*
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v7
