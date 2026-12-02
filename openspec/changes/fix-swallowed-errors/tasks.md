@@ -1,0 +1,4 @@
+- [x] A config or site refresh failure kept as stored state is logged as a warning (test first)
+- [x] A failed ping is logged as a warning with the error (test first)
+- [x] A max-current write not echoed is logged as a warning (test first)
+- [x] An offered-current write not echoed is logged at info (test first)
