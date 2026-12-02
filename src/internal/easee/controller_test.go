@@ -1504,6 +1504,47 @@ func TestController_SetChargepointPhaseMode_DeferredResumeOutcomesAreLogOnly(t *
 	}
 }
 
+// The phase-lock re-send bounces from the observation path while another command may be bound, so a
+// refused bounce half must not answer that command.
+func TestController_SetChargepointPhaseMode_BounceAnswersNoBoundCommand(t *testing.T) {
+	clk := clock.Mock(time.Date(2026, time.September, 20, 1, 0, 0, 0, time.UTC))
+	t.Cleanup(clock.Restore)
+
+	managerMock, cacheMock := chargingCharger(t, 16, 0, 16)
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("SetPhaseMode", "test-charger", 1).Return(nil).Once()
+	clientMock.On("StopCharging", "test-charger").Return(nil).Once()
+	failed := make(chan struct{})
+	clientMock.On("UpdateDynamicCurrent", "test-charger", float64(16)).Return(errors.New("cloud rejected the resume")).
+		Run(func(mock.Arguments) { close(failed) }).Once()
+
+	sessionStorage := mockeddb.NewChargingSessionStorage(t)
+	keepUserStop(sessionStorage)
+
+	published := make(chan *fimpgo.FimpMessage, 1)
+	ctrl := easee.NewController(managerMock, clientMock, "test-charger", cacheMock,
+		config.NewService(fakes.NewConfigStorage(t, pacedConfig(), config.Factory)), sessionStorage,
+		func() types.PhaseMode { return "" },
+		func(_ *fimpgo.Address, msg *fimpgo.FimpMessage) error { published <- msg; return nil })
+	t.Cleanup(ctrl.Teardown)
+
+	addr, err := fimpgo.NewAddressFromString("pt:j1/mt:cmd/rt:dev/rn:easee/ad:1/sv:chargepoint/ad:1")
+	require.NoError(t, err)
+
+	ctrl.Bind(&fimpgo.Message{
+		Topic:   addr.Serialize(),
+		Addr:    addr,
+		Payload: fimpgo.NewIntMessage(chargepoint.CmdCurrentSessionSetCurrent, chargepoint.Chargepoint, 12, nil, nil, nil),
+	})
+	require.NoError(t, ctrl.SetChargepointPhaseMode(types.PhaseModeNL1))
+
+	clk.Add(20 * time.Second)
+	<-failed
+	ctrl.Teardown()
+	assert.Empty(t, published)
+}
+
 // Failing to pause changes nothing on the charger, so it stays a warning.
 func TestController_SetChargepointPhaseMode_TolerateFailedPause(t *testing.T) {
 	t.Parallel()

@@ -24,3 +24,4 @@
 - [x] 5.4 Drop the Sub-Minimum Current Pauses delta, superseded by `offered-current-normal-path`; state that a report request still waits for the framework service's lock during a command's controller call
 - [x] 5.5 Test and code: a deferred failure whose `resp_to` does not parse is logged, not reported (cliffhanger #295 returns no report)
 - [x] 5.6 Test and code: a failed ping, and a failed refresh of a stored charger config or site, is logged by the caller that drops it
+- [x] 5.7 Test and code: a phase-mode bounce's deferred pause or resume answers no command, so the phase-lock re-send never reports to another bound command

@@ -184,9 +184,10 @@ func (c *controller) dispatchPair(cmd chargerCommand, follow *chargerCommand) (b
 		}
 	}
 
-	cmd.request = c.request
-	if follow != nil {
-		follow.request = c.request
+	// The only pair is a phase-mode bounce, best effort like its pause failing at once, and the phase-lock re-send
+	// bounces from the observation path while another command may be bound: it answers no command.
+	if follow == nil {
+		cmd.request = c.request
 	}
 
 	if c.pending != nil {
