@@ -12,7 +12,7 @@ mismatch for `cliffhanger@v1.5.6`.
 
 ## State
 Accepted: `v1.5.6` is kept and no `v1.5.7` is tagged for this (decided on edge-zaptec-adapter#223,
-2026-11-30). Every CI job sets `GOPRIVATE` (`.github/workflows/go.yml`), and so do the developer
+2026-11-30). The CI workflow sets `GOPRIVATE` for every job (`.github/workflows/go.yml`, workflow-level `env`), and so do the developer
 machines.
 
 ## What would close it
