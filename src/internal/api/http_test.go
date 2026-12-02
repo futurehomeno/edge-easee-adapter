@@ -1029,3 +1029,20 @@ func TestClient_FailureIsCodedAndNotLogged(t *testing.T) { //nolint:paralleltest
 
 	assert.Empty(t, hook.AllEntries())
 }
+
+func TestClient_FailureCauseKeepsTheBodyReadError(t *testing.T) {
+	t.Parallel()
+
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("partial"))
+	}))
+	defer s.Close()
+
+	err := api.NewHTTPClient(&http.Client{Timeout: 3 * time.Second}, s.URL).StopCharging(test.AccessToken, test.ChargerID)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "partial")
+	assert.Contains(t, err.Error(), "unexpected EOF")
+}

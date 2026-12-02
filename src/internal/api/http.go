@@ -263,8 +263,12 @@ func transportError(err error) error {
 
 // handleFailedResponse carries the URL and response body in the cause, which only the log shows.
 func (c *httpClient) handleFailedResponse(resp *http.Response, message string) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	cause := fmt.Errorf("%s %s: %s, status code: %d, body: %q", resp.Request.Method, resp.Request.URL, message, resp.StatusCode, body)
+
+	if readErr != nil {
+		cause = fmt.Errorf("%w (body read: %w)", cause, readErr)
+	}
 
 	// ErrorFromResponse is nil below 300, and the command endpoints treat anything but 202 as a
 	// failure - Easee answers some of them 200. Wrapping nil renders as %!w(<nil>).
