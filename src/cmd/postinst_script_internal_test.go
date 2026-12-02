@@ -101,3 +101,16 @@ func TestPostinst_DataModesRunAsEasee(t *testing.T) {
 	assert.Contains(t, calls, "fh-drop easee find /var/lib/futurehome/easee -type d -exec chmod u=rwx,go=rx {} +\n")
 	assert.Contains(t, calls, "fh-drop easee find /var/lib/futurehome/easee -type f -exec chmod go-w {} +\n")
 }
+
+func TestPostinst_LogModesRunAsEasee(t *testing.T) {
+	t.Parallel()
+
+	_, calls := runPostinst(t, "set_ownership", map[string]string{
+		"mktemp":  "exit 1",
+		"chown":   "exit 0",
+		"chmod":   `echo "root chmod $*" >> "$CALLS"`,
+		"fh-drop": `echo "fh-drop $*" >> "$CALLS"`,
+	})
+
+	assert.Equal(t, "fh-drop easee chmod -R u=rwX,go=rX /var/log/futurehome/easee\n", calls)
+}
