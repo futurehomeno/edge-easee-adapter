@@ -32,3 +32,11 @@ shape, and the `configuration` requirement "Backoff Settings" names only 1m / 5m
 A decision whether the counts 4 / 8 are wanted. If yes: ship them under `auth_backoff` (and drop the legacy object),
 or make 4 / 8 the getter fallback, and state them in "Backoff Settings". If no: drop the object and accept counts
 of 1. Either way the packaged file then matches the current key names.
+
+## Outcome (2026-12-03)
+Decided by the user: the counts 4 / 8 are kept. Closed by change `config-and-packaging-cleanup`: the packaged config
+ships `auth_backoff` (1m / 5m / 10m, counts 4 / 8) and no `authenticatorBackoff`, so 2→3 finds no legacy object and
+keeps it, and an uninstall reset restores it. The authenticator reads a zero count as 4 / 8 (SignalR still as 1), so
+a stored `auth_backoff` without counts, as 2.8.0 wrote it, also moves to 5m after the fourth failure and to 10m
+after the twelfth.
+`TestUninstall_resetAndReMigrate` now expects the reset to restore `auth_backoff` instead of blanking it.

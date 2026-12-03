@@ -192,8 +192,10 @@ func TestClient_LogsAccessTokenLifetime(t *testing.T) {
 	t.Cleanup(hook.Reset)
 
 	expiresAt := time.Now().Add(time.Hour)
-	body := fmt.Sprintf(`{"accessToken":%q,"expiresIn":3600,"refreshToken":"refresh"}`, jwtWithExpiry(expiresAt))
-	want := "[auth] Access token expiresIn=3600s expiresAt=" + expiresAt.Format(time.RFC3339)
+	refreshExpiresAt := time.Now().Add(20 * time.Hour)
+	body := fmt.Sprintf(`{"accessToken":%q,"expiresIn":3600,"refreshToken":%q}`, jwtWithExpiry(expiresAt), jwtWithExpiry(refreshExpiresAt))
+	want := "[auth] Access token expiresIn=3600s expiresAt=" + expiresAt.Format(time.RFC3339) +
+		" refreshExpiresAt=" + refreshExpiresAt.Format(time.RFC3339)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(body))

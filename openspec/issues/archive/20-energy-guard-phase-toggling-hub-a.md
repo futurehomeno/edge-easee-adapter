@@ -7,3 +7,7 @@ this path apart from re-syncing state 15 s after the pause/resume.
 
 Open: is this toggling the "phase changing" problem the user reported? If so, it is energy guard's
 switching hysteresis, not the Easee adapter.
+
+## Outcome (2026-12-03)
+Moved to core-energy-guard issue 129 (`openspec/issues/129-easee-tn-3phase-toggles-every-20-40-min.md`): the
+adapter applies every request, so the cause is in energy guard.

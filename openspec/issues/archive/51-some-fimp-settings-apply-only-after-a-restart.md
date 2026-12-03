@@ -28,3 +28,8 @@ adapter is restarted.
 
 A decision: either the listed settings are documented as "applied at the next start" (and the spec says so), or
 they are read on each use / the affected services are rebuilt on a change.
+
+## Outcome (2026-12-03)
+Decided by the user: documented, not changed (the routes are for support; the app UI sets none of them). Closed by
+change `config-and-packaging-cleanup`: the `configuration` requirement "Settings Applied At The Next Start" lists the
+eight settings.

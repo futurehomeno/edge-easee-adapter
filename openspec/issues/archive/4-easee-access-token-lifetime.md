@@ -36,3 +36,12 @@ times, about an hour apart (`[auth] Log in again with the stored password: sessi
 followed by exactly one refused re-sync, 91 s to 38 min later; a re-sync 84 s after a login was still accepted. So the
 refusal follows the end of the token the connection was opened with, about 90 s after the new login, not the age of
 the connection (one connection was 18 min old when refused). Details in `charging-watchdog-window` design.md.
+
+2026-12-03, field logs: the access token lives 60 minutes. Up to 2.8.0 the adapter logged every refresh as
+`[auth] New AT expires_at=<time> (60.0min)` (e.g. rollo beta logs 2026-11-22, `easee_4a40e07e-…` from April on), and
+the hourly re-logins of issue 65 follow the same cadence. The 24h claim and the `expiresIn: 86400` login fixture in
+`http_test.go` were never measured; the fixture only checks parsing and stays.
+
+Closed by `log-refresh-token-expiry` (2026-12-03): the `reloginLead` comment says the lead must exceed the 60-minute
+access token instead of calling it a 24h token, and the token line now also logs the refresh token's expiry. Whether
+Easee checks the token on each hub invocation stays with issue 14.

@@ -23,3 +23,8 @@ OpenAPI spec (`openspec/docs/easee-cloud-api.json`) does not list it. The docume
 
 What would close it: the request and its limits read from Easee's documentation (saved under `openspec/docs`), then a
 change that moves the watchdog and the after-command check to it, or a recorded decision not to.
+
+2026-11-26, 3.3.1 beta logs (rollo `logs/beta/2026-11-26/easee`, hubs `100d7bb8`, `8534458e`): 30 refused re-subscribes
+(21 and 9), each from the 5-minute watchdog, about once an hour. The reconnect does clear it: the next re-sync after
+the ~2 min refusal window (issue 27) succeeds. 3.2.5 on the same hubs got the same `Unauthorized` refusals but left the
+charger unsubscribed. The 20-minute watchdog (d28260a) is on `release_3.4`, not yet in a tag.

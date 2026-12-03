@@ -87,13 +87,13 @@ type backoffSettings struct {
 	RepeatedFailureCount uint32 `json:"repeatedFailureCount"`
 }
 
-func (b backoffSettings) stateful(initial, repeated, final time.Duration) backoff.Stateful {
+func (b backoffSettings) stateful(initial, repeated, final time.Duration, initialCount, repeatedCount uint32) backoff.Stateful {
 	return backoff.NewStateful(
 		parseDuration(b.InitialBackoff, initial),
 		parseDuration(b.RepeatedBackoff, repeated),
 		parseDuration(b.FinalBackoff, final),
-		cmp.Or(b.InitialFailureCount, 1),
-		cmp.Or(b.RepeatedFailureCount, 1),
+		cmp.Or(b.InitialFailureCount, initialCount),
+		cmp.Or(b.RepeatedFailureCount, repeatedCount),
 	)
 }
 
@@ -425,13 +425,13 @@ func (cs *Service) OfferedCurrentWaitTime() time.Duration {
 
 func (cs *Service) AuthenticatorBackoffStateful() backoff.Stateful {
 	return config.Get(cs.Service, func(c *Config) backoff.Stateful {
-		return c.AuthBackoff.stateful(time.Minute, 5*time.Minute, 10*time.Minute)
+		return c.AuthBackoff.stateful(time.Minute, 5*time.Minute, 10*time.Minute, 4, 8)
 	})
 }
 
 func (cs *Service) SignalRBackoffStateful() backoff.Stateful {
 	return config.Get(cs.Service, func(c *Config) backoff.Stateful {
-		return c.SignalR.stateful(time.Minute, 5*time.Minute, 30*time.Minute)
+		return c.SignalR.stateful(time.Minute, 5*time.Minute, 30*time.Minute, 1, 1)
 	})
 }
 

@@ -171,8 +171,9 @@ func (c *httpClient) RefreshToken(accessToken, refreshToken string) (*model.Cred
 }
 
 func logTokenLifetime(credentials *model.Credentials) {
-	log.Infof("[auth] Access token expiresIn=%ds expiresAt=%s",
-		credentials.ExpiresIn, accessTokenExpiry(credentials).Local().Format(time.RFC3339))
+	log.Infof("[auth] Access token expiresIn=%ds expiresAt=%s refreshExpiresAt=%s",
+		credentials.ExpiresIn, accessTokenExpiry(credentials).Local().Format(time.RFC3339),
+		tokenExpiration(credentials.RefreshToken, time.Time{}).Local().Format(time.RFC3339))
 }
 
 func (c *httpClient) UpdateMaxCurrent(accessToken, chargerID string, current float64) error {

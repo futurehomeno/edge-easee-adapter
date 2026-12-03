@@ -49,6 +49,8 @@ type client struct {
 	startRequested bool
 	cancel         context.CancelFunc
 
+	// invokeMu keeps one hub call in flight: philippseith/signalr v0.11.0 can give concurrent calls the same ID.
+	invokeMu      sync.Mutex
 	connection    signalr.Client
 	cfg           *config.Service
 	tokenProvider func() (string, error)
@@ -210,6 +212,9 @@ func (c *client) close(restart bool) {
 }
 
 func (c *client) invoke(method string, args ...any) error {
+	c.invokeMu.Lock()
+	defer c.invokeMu.Unlock()
+
 	c.mu.Lock()
 	conn := c.connection
 	running := c.running
