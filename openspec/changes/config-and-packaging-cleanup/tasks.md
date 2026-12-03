@@ -15,7 +15,8 @@
 
 ## 4. Specs only (issues 51, 8)
 - [x] 4.1 `configuration`: settings applied at the next start
-- [x] 4.2 `phase-mode`: what a set whose target is already in effect records
+- [x] 4.2 `phase-mode`: what a set whose target is already in effect records, and that a record is stamped past
+      a cached request newer than both observations
 
 ## 5. Close
 - [x] 5.1 Archive issues 49, 50, 51, 57 (secrets load error) and 8

@@ -15,8 +15,9 @@ send, unless one is already pending, which SHALL be kept as it is: phase sets ar
 replacing it could hold back the re-sync of a start or a stop for as long as they keep coming. A
 restarted session SHALL arm none at the phase send: its stop and its resume each arm one once sent,
 and one armed earlier would run before a stop the pacing window stored. The request SHALL be stamped
-one millisecond past the newer of the cached output-phase and internal-mode timestamps rather than
-with the hub clock, because those Easee timestamps are the only values it is ever compared against.
+one millisecond past the newer of the cached output-phase and internal-mode timestamps, or past a cached
+request stamped after both, rather than with the hub clock, because those Easee timestamps are the only
+values it is ever compared against and the cache drops a request stamped behind the one it holds.
 A grid with fewer than two settable modes SHALL make the command a no-op: flipping the internal mode
 would bounce a session for a change nothing can observe. When the target equals the cached internal
 mode the command SHALL return successfully without calling Easee, unless a different target was
@@ -88,6 +89,11 @@ that leg rather than the request.
 #### Scenario: hub clock behind Easee
 - **WHEN** the cached observations carry timestamps ahead of the hub clock
 - **THEN** the requested mode is still stamped past them and outranks them in the next report
+
+#### Scenario: a cached request is newer than both observations
+- **WHEN** a re-recorded leg is stamped after the cached output phase and internal mode, and a three-phase
+  mode is then requested
+- **THEN** the three-phase request is stamped past that leg and the report names three phase
 
 #### Scenario: only one settable mode
 - **WHEN** the grid and phase count leave a single settable mode
