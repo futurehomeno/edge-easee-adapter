@@ -327,17 +327,16 @@ func (a *application) Uninstall() error {
 func (a *application) Login(credentials *cliffApp.LoginCredentials) error {
 	defer func() { _ = a.Check() }()
 
-	err := a.auth.Login(credentials.Username, credentials.Password)
-	// After auth.Login, not before: a concurrent manifest may cache the old account's chargers while it runs.
-	a.dropCachedChargers()
-
-	if err != nil {
+	if err := a.auth.Login(credentials.Username, credentials.Password); err != nil {
 		if a.credentials.Credentials().Empty() {
 			a.lifecycle.MarkNotConfigured()
 		}
 
 		return fmt.Errorf("failed to login as '%s': %w", credentials.Username, err)
 	}
+
+	// After auth.Login, not before: a concurrent manifest may cache the old account's chargers while it runs.
+	a.dropCachedChargers()
 
 	if err := a.configureChargers(a.cfgService.SelectedDevices()); err != nil {
 		a.lifecycle.MarkNotConfigured()

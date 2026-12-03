@@ -141,13 +141,12 @@ func TestApplication_GetManifest_CachesChargerList(t *testing.T) { //nolint:para
 	getManifest()
 
 	expectFetch(nil)
-	expectFetch(nil)
 	mockClock.Add(61 * time.Second)
 	authMock.On("Login", "user", "pass").Return(errors.New("bad password")).Run(func(mock.Arguments) { getManifest() })
 	require.Error(t, a.Login(&cliffApp.LoginCredentials{Username: "user", Password: "pass"}))
 	getManifest()
 
-	clientMock.AssertNumberOfCalls(t, "Chargers", 7)
+	clientMock.AssertNumberOfCalls(t, "Chargers", 6)
 }
 
 // Easee allows two GET /api/chargers a minute, and setup sends the manifest, Configure and the
@@ -165,7 +164,6 @@ func TestApplication_ChargerListIsSharedAcrossReads(t *testing.T) { //nolint:par
 	clientMock.On("Ping").Return(nil)
 
 	authMock := mockapi.NewAuthenticator(t)
-	authMock.On("Login", "user", "pass").Return(nil)
 
 	adapterMock := mockedadapter.NewAdapter(t)
 	adapterMock.On("EnsureThings", mock.Anything).Return(nil)
@@ -186,12 +184,14 @@ func TestApplication_ChargerListIsSharedAcrossReads(t *testing.T) { //nolint:par
 	require.NoError(t, a.Configure(&config.Config{PublicConfig: config.PublicConfig{SelectedDevices: selection.Selection{"1"}}}))
 	clientMock.AssertNumberOfCalls(t, "Chargers", 1)
 
+	mockClock.Add(2 * time.Second)
+	authMock.On("Login", "user", "pass").Return(nil).Run(func(mock.Arguments) { _, _ = a.GetManifest() })
 	require.NoError(t, a.Login(&cliffApp.LoginCredentials{Username: "user", Password: "pass"}))
-	clientMock.AssertNumberOfCalls(t, "Chargers", 2)
+	clientMock.AssertNumberOfCalls(t, "Chargers", 3)
 
 	_, err = a.GetManifest()
 	require.NoError(t, err)
-	clientMock.AssertNumberOfCalls(t, "Chargers", 2)
+	clientMock.AssertNumberOfCalls(t, "Chargers", 3)
 }
 
 // Each attempt of the missing-charger budget must judge a fresh list, or one cached partial

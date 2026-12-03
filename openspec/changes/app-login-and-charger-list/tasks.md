@@ -2,4 +2,5 @@
 - [x] `Login` marks the app not configured on a failed login only when the credential store is empty
 - [x] Tests: the manifest and `Configure` within a minute fetch the chargers once, a login fetches fresh, a refused partial re-seed is not reused (test first)
 - [x] Charger list cache TTL 1 minute, used by `Configure`, the login seeding and the re-seed; the login drops it before seeding, a missing-charger refusal drops it
+- [x] Review: a refused login keeps the cached list; the manifest after it reuses it, a manifest read during a successful login is not reused (test first)
 - [x] Issues 52 and 62 archived
