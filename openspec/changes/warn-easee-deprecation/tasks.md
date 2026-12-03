@@ -1,3 +1,3 @@
-- [x] `TestClient_LogsDeprecationHeaders`: one warning per endpoint for `Deprecation` or `Sunset`, none for another charger ID or an answer without them (test first)
+- [x] `TestClient_LogsDeprecationHeaders`: one warning per endpoint for `Deprecation` or `Sunset`, none for another charger ID or an answer without them, a redirected answer named by the path that answered (test first)
 - [x] Every Easee REST call goes through one `do` that checks the headers
 - [x] Issue 61 archived with the outcome

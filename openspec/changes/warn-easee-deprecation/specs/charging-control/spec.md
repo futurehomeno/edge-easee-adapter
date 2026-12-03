@@ -18,6 +18,10 @@ holds a digit (a charger ID) replaced by `{id}`, and the values of the `Deprecat
 - **WHEN** `POST /api/chargers/XX12345/settings` is answered with a `Sunset` header only
 - **THEN** one warning naming `POST /api/chargers/{id}/settings` and the `Sunset` value is logged
 
+#### Scenario: redirected answer
+- **WHEN** `GET /api/accounts/profile` is redirected to `GET /api/accounts/me`, which answers with a `Deprecation` header
+- **THEN** one warning naming `GET /api/accounts/me`, the path that answered, is logged
+
 #### Scenario: no deprecation header
 - **WHEN** an answer carries neither `Deprecation` nor `Sunset`
 - **THEN** nothing is logged

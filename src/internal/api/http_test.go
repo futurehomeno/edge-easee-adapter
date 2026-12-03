@@ -233,6 +233,12 @@ func TestClient_LogsDeprecationHeaders(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/settings"):
 			w.Header().Set("Sunset", "Fri, 01 Jan 2027 00:00:00 GMT")
 			w.WriteHeader(http.StatusAccepted)
+		case r.URL.Path == "/api/accounts/profile":
+			http.Redirect(w, r, "/api/accounts/me", http.StatusMovedPermanently)
+
+			return
+		case r.URL.Path == "/api/accounts/me":
+			w.Header().Set("Deprecation", "@1767225600")
 		}
 
 		_, _ = w.Write([]byte(`{}`))
@@ -248,6 +254,7 @@ func TestClient_LogsDeprecationHeaders(t *testing.T) {
 	_, err = client.ChargerSiteInfo(test.AccessToken, "XX12345")
 	require.NoError(t, err)
 	require.NoError(t, client.UpdateMaxCurrent(test.AccessToken, "XX12345", 16))
+	require.NoError(t, client.Ping(test.AccessToken))
 
 	var got []string
 	for _, entry := range hook.AllEntries() {
@@ -258,6 +265,7 @@ func TestClient_LogsDeprecationHeaders(t *testing.T) {
 	assert.Equal(t, []string{
 		`[api] Easee flags GET /api/chargers/{id}/config deprecated: Deprecation=@1767225600 Sunset=Fri, 01 Jan 2027 00:00:00 GMT Link=<https://api.easee.com/api/v2/config>; rel="successor-version"`,
 		`[api] Easee flags POST /api/chargers/{id}/settings deprecated: Deprecation= Sunset=Fri, 01 Jan 2027 00:00:00 GMT Link=`,
+		`[api] Easee flags GET /api/accounts/me deprecated: Deprecation=@1767225600 Sunset= Link=`,
 	}, got)
 }
 

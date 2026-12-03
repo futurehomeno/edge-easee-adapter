@@ -246,7 +246,7 @@ func (c *httpClient) do(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 
-	endpoint := req.Method + " " + idSegment.ReplaceAllString(req.URL.Path, "{id}")
+	endpoint := resp.Request.Method + " " + idSegment.ReplaceAllString(resp.Request.URL.Path, "{id}")
 	if _, warned := c.deprecated.LoadOrStore(endpoint, true); !warned {
 		log.Warnf("[api] Easee flags %s deprecated: Deprecation=%s Sunset=%s Link=%s", endpoint,
 			resp.Header.Get("Deprecation"), resp.Header.Get("Sunset"), strings.Join(resp.Header.Values("Link"), ", "))
