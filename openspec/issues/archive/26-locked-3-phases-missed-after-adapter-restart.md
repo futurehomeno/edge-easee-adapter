@@ -27,3 +27,7 @@ at start; read the log for `Three-phase lock:`.
 
 Closes when the user accepts this, or the lock is also checked once at the first phase mode observation that
 differs from the seeded mode.
+
+## Outcome (2026-12-03)
+Accepted by the user: only a failed charger config read at start leaves the old stored mode, and the cost is at most
+one stop/resume, or a lock that waits for the next plug-in.
