@@ -760,17 +760,19 @@ func TestClient_Ping(t *testing.T) {
 		serverHandler    http.Handler
 		forceServerError bool
 		wantErr          bool
+		wantCode         fimptype.ErrorCodeT
 	}{
 		{
 			name:        "successful call to Easee API",
 			accessToken: test.AccessToken,
 			serverHandler: newTestHandler(t, call{
 				requestMethod: http.MethodGet,
-				requestPath:   "/health",
+				requestPath:   "/api/accounts/profile",
 				requestHeaders: map[string]string{
 					"Authorization": "Bearer test.access.token",
 				},
 				responseCode: http.StatusOK,
+				responseBody: `{"userId":1,"eMail":"user@example.com"}`,
 			}),
 		},
 		{
@@ -778,13 +780,35 @@ func TestClient_Ping(t *testing.T) {
 			accessToken: test.AccessToken,
 			serverHandler: newTestHandler(t, call{
 				requestMethod: http.MethodGet,
-				requestPath:   "/health",
+				requestPath:   "/api/accounts/profile",
 				requestHeaders: map[string]string{
 					"Authorization": "Bearer test.access.token",
 				},
 				responseCode: http.StatusInternalServerError,
 			}),
 			wantErr: true,
+		},
+		{
+			name:        "token refused",
+			accessToken: test.AccessToken,
+			serverHandler: newTestHandler(t, call{
+				requestMethod: http.MethodGet,
+				requestPath:   "/api/accounts/profile",
+				responseCode:  http.StatusUnauthorized,
+			}),
+			wantErr:  true,
+			wantCode: fimptype.ErrorCodeUnauthorized,
+		},
+		{
+			name:        "access forbidden",
+			accessToken: test.AccessToken,
+			serverHandler: newTestHandler(t, call{
+				requestMethod: http.MethodGet,
+				requestPath:   "/api/accounts/profile",
+				responseCode:  http.StatusForbidden,
+			}),
+			wantErr:  true,
+			wantCode: fimptype.ErrorCodeUnauthorized,
 		},
 		{
 			name:             "http client error",
@@ -812,6 +836,12 @@ func TestClient_Ping(t *testing.T) {
 			err := c.Ping(tt.accessToken)
 			if tt.wantErr {
 				assert.Error(t, err)
+
+				if tt.wantCode != "" {
+					var coded *router.Error
+					require.ErrorAs(t, err, &coded)
+					assert.Equal(t, tt.wantCode, coded.Code)
+				}
 
 				return
 			}

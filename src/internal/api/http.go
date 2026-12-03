@@ -36,7 +36,7 @@ const (
 	loginURI        = "/api/accounts/login"
 	tokenRefreshURI = "/api/accounts/refresh_token" //nolint:gosec
 	chargersURI     = "/api/chargers"
-	healthURI       = "/health"
+	profileURI      = "/api/accounts/profile"
 
 	chargerConfigURITemplate   = "/api/chargers/%s/config"
 	chargerSiteURITemplate     = "/api/chargers/%s/site"
@@ -44,7 +44,6 @@ const (
 	chargerStopURITemplate     = "/api/chargers/%s/commands/pause_charging"
 	cableLockURITemplate       = "/api/chargers/%s/commands/lock_state"
 	phaseModeURITemplate       = "/api/chargers/%s/commands/set_phase_mode"
-	chargerSessionsURITemplate = "/api/sessions/charger/%s/sessions/descending?limit=2"
 	chargerDetailsURITemplate  = "/api/chargers/%s/details?alwaysGetChargerAccessLevel=false"
 
 	authorizationHeader = "Authorization"
@@ -233,24 +232,7 @@ func (c *httpClient) ChargerDetails(accessToken string, chargerID string) (model
 }
 
 func (c *httpClient) Ping(accessToken string) error {
-	req, err := httpclient.NewJSONRequest(context.Background(), http.MethodGet, c.baseURL+healthURI, nil,
-		map[string]string{authorizationHeader: c.bearerTokenHeader(accessToken)})
-	if err != nil {
-		return errors.Wrap(err, "failed to create ping request")
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return transportError(err)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return c.handleFailedResponse(resp, "ping request failed: unexpected status code")
-	}
-
-	return nil
+	return c.getResponse(&struct{}{}, c.baseURL+profileURI, accessToken)
 }
 
 func (c *httpClient) buildURL(path string, args ...any) string {

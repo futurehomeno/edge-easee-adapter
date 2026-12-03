@@ -1,0 +1,6 @@
+- [x] `TestClient_Ping` expects `GET /api/accounts/profile`, a JSON object on success, and codes 401 and 403 as unauthorized (test first)
+- [x] `Ping` reads the account profile through the shared GET helper; the unused sessions URI goes
+- [x] The mocked ping error in the connector test names the profile URL
+- [x] Easee's deprecation page and OpenAPI spec saved under `openspec/docs/`; README links point to `developer.easee.com`
+- [x] Issues recorded for the findings outside this scope (59-64, note on 56)
+- [ ] After a test build on a hub: `[auth] API client reconnected` is logged, the periodic report runs and `cmd.ping.send` answers `success`
