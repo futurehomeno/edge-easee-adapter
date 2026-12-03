@@ -4226,6 +4226,96 @@ func TestController_SetChargepointOfferedCurrent_FailedDeferredPauseIsRepeated(t
 	awaitDeferred(t, stopped)
 }
 
+// A newer pause waits in the channel while the older one is refused, so the mark stays and the next valid value resumes.
+func TestController_SetChargepointOfferedCurrent_RefusedPauseKeepsTheMarkOfAWaitingOne(t *testing.T) {
+	clk := clock.Mock(time.Date(2026, time.December, 3, 1, 0, 0, 0, time.UTC))
+	t.Cleanup(clock.Restore)
+
+	cacheMock := requestedCache(t)
+	cacheMock.On("ChargerState").Return(chargepoint.StateCharging, time.Time{}).Maybe()
+	cacheMock.On("TotalPower").Return(0.0, time.Time{}).Maybe()
+	cacheMock.On("OfferedCurrent").Return(16, time.Time{}).Maybe()
+
+	var ctrl easee.Controller
+
+	refused, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("UpdateDynamicCurrent", "test-charger", float64(16)).Return(nil)
+	clientMock.On("StopCharging", "test-charger").Return(assert.AnError).Once().Run(func(mock.Arguments) {
+		assert.NoError(t, ctrl.SetChargepointOfferedCurrent(0))
+		refused <- struct{}{}
+	})
+	clientMock.On("StopCharging", "test-charger").Return(nil).Once().Run(signal(stopped))
+
+	ctrl = newTestController(t, nil, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), minCurrentConfig())
+
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(16))
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(0))
+	clk.Add(20 * time.Second)
+	awaitDeferred(t, refused)
+	clk.Add(20 * time.Second)
+	awaitDeferred(t, stopped)
+
+	clk.Add(20 * time.Second)
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(16))
+	clientMock.AssertNumberOfCalls(t, "UpdateDynamicCurrent", 2)
+}
+
+// The bounce's resume waits in the channel, so a sub-minimum value displaces it although the charger no longer charges.
+func TestController_SetChargepointOfferedCurrent_SubMinimumDisplacesAWaitingBounceResume(t *testing.T) {
+	clk := clock.Mock(time.Date(2026, time.December, 3, 1, 0, 0, 0, time.UTC))
+	t.Cleanup(clock.Restore)
+
+	var charging atomic.Bool
+	charging.Store(true)
+
+	managerMock := mockedsignalr.NewManager(t)
+	managerMock.On("Connected", "test-charger").Return(true, signalr.DisconnectionReason(""))
+	managerMock.On("Resync", "test-charger").Maybe()
+
+	cacheMock := mockedcache.NewCache(t)
+	cacheMock.On("GridType").Return(types.GridTypeTN, time.Time{})
+	cacheMock.On("Phases").Return(3, time.Time{})
+	cacheMock.On("PhaseMode").Return(2, time.Time{})
+	cacheMock.On("OutputPhaseType").Return(types.PhaseMode(""), time.Time{})
+	cacheMock.On("RequestedPhaseMode").Return(types.PhaseMode(""), time.Time{}).Maybe()
+	cacheMock.On("SetRequestedPhaseMode", types.PhaseModeNL1, mock.AnythingOfType("time.Time")).Return(true)
+	cacheMock.On("SetPhaseMode", 1, time.Time{}).Return(true).Once()
+	cacheMock.On("TotalPower").Return(0.0, time.Time{})
+	cacheMock.On("ChargerState").Return(func() chargepoint.State {
+		if charging.Load() {
+			return chargepoint.StateCharging
+		}
+
+		return chargepoint.StateReadyToCharge
+	}, func() time.Time { return time.Time{} })
+	cacheMock.On("MaxCurrent").Return(32, time.Time{})
+	cacheMock.On("RequestedOfferedCurrent").Return(16, time.Time{})
+	cacheMock.On("SetRequestedOfferedCurrent", mock.Anything, mock.AnythingOfType("time.Time")).Return(true).Maybe()
+	cacheMock.On("WaitForOfferedCurrent", mock.Anything, mock.Anything).Return(true).Maybe()
+
+	done := make(chan struct{}, 1)
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("SetPhaseMode", "test-charger", 1).Return(nil).Once()
+	clientMock.On("StopCharging", "test-charger").Return(nil).Twice()
+	clientMock.On("StopCharging", "test-charger").Return(nil).Once().Run(signal(done))
+	clientMock.On("UpdateDynamicCurrent", "test-charger", float64(16)).Return(nil).Maybe().Run(signal(done))
+
+	ctrl := newTestController(t, managerMock, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), minCurrentConfig())
+
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(0))
+	clk.Add(20 * time.Second)
+	require.NoError(t, ctrl.SetChargepointPhaseMode(types.PhaseModeNL1))
+
+	charging.Store(false)
+	clk.Add(5 * time.Second)
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(0))
+	clk.Add(15 * time.Second)
+	awaitDeferred(t, done)
+
+	clientMock.AssertNotCalled(t, "UpdateDynamicCurrent", "test-charger", float64(16))
+}
+
 func TestController_SetChargepointOfferedCurrent_UserStopIsNotResumed(t *testing.T) {
 	clk := clock.Mock(time.Date(2026, time.November, 22, 1, 0, 0, 0, time.UTC))
 	t.Cleanup(clock.Restore)

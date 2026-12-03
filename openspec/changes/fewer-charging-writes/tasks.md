@@ -12,6 +12,10 @@
 - [x] 2.4 Test: a refused deferred pause is sent again by the next sub-minimum value while the
       charger does not report charging; `sendPending` clears the pause memory when a lone deferred
       stop fails (PR 254 review)
+- [x] 2.5 Test: a refused pause keeps the memory of a newer pause waiting in the channel; a repeated
+      sub-minimum value displaces a waiting phase-bounce resume. The refusal clears the memory only
+      when no command waits or was sent since; the early return requires an empty channel (PR 254
+      review, round 2)
 
 ## 3. Slow session floor (issue 53)
 - [x] 3.1 Test: a slow session resumed without a mode with 3 A kept starts at the minimum; a slow

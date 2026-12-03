@@ -433,16 +433,20 @@ func (c *controller) sendPending() {
 		c.stopTimer = clock.AfterFunc(c.cfgService.OfferedCurrentWaitTime(), c.sendPending).Stop
 	}
 
-	c.sentAt = clock.Now()
+	sentAt := clock.Now()
+	c.sentAt = sentAt
 	c.inFlight.Add(1)
 	c.pace.Unlock()
 
 	err := c.send(*cmd)
 	if err != nil {
-		// A refused pause must not suppress the next one. A bounce's pause leaves the mark of a pause it interrupted.
-		if cmd.stop && promoted == nil {
+		// A refused pause must not suppress the next one, unless a newer command, another pause or a bounce's resume,
+		// waits or was sent since: that one decides whether the charger is paused.
+		c.pace.Lock()
+		if cmd.stop && c.pending == nil && c.sentAt.Equal(sentAt) {
 			c.offeredPause.Store(false)
 		}
+		c.pace.Unlock()
 
 		c.answer(cmd, err)
 
@@ -887,7 +891,8 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 	if current < c.cfgService.MinChargingCurrent() {
 		// Owned before the send: a value arriving during it must resume.
 		owned := c.offeredPause.Swap(true)
-		if owned && cache.ReportedState(c.cache) != chargepoint.StateCharging {
+		// A command waiting in the channel, a bounce's resume among them, would act after the pause: displace it.
+		if owned && !c.pendingDiffers(current) && cache.ReportedState(c.cache) != chargepoint.StateCharging {
 			return nil
 		}
 

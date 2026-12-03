@@ -92,10 +92,12 @@ when the first one's pause command fails (issue 40, open).
 
 While the adapter remembers its own pause, a further sub-minimum value SHALL send nothing, neither a
 pause nor a re-sync, unless the charger's cached reported state is charging (a power reading not
-older than the state counts): then the pause SHALL be sent again, since something else resumed the
-charger (issue 32). The cached state SHALL be read even while the stream is down, so a lost stream
-does not skip a pause that is needed. A pause waiting in the channel that Easee then refuses SHALL
-clear that memory, so the next sub-minimum value sends the pause again.
+older than the state counts) or a command waits in the channel: then the pause SHALL be sent again,
+since something else resumed the charger (issue 32), or displaces the waiting command, a phase
+bounce's resume among them. The cached state SHALL be read even while the stream is down, so a lost
+stream does not skip a pause that is needed. A pause waiting in the channel that Easee then refuses
+SHALL clear that memory, so the next sub-minimum value sends the pause again, unless a newer command
+waits in the channel or was sent since.
 
 Every value, 0 A included, SHALL reach the controller through the framework's chargepoint handler,
 which sends the current-session report on success and answers a failure with one error report. The
@@ -124,6 +126,16 @@ controller SHALL be called once per command. The framework checks a max current 
 - **WHEN** a sub-minimum value's pause waited in the channel, Easee refused it, the charger does not
   report charging, and another sub-minimum value arrives
 - **THEN** the pause-charging command is sent again
+
+#### Scenario: a refused pause while a newer pause waits
+- **WHEN** a deferred pause is refused while a newer sub-minimum value's pause waits in the channel,
+  the newer pause succeeds, and a valid value equal to the last one written arrives
+- **THEN** the dynamic current is written anyway, resuming the charger
+
+#### Scenario: a repeated sub-minimum value while a bounce's resume waits
+- **WHEN** the adapter paused the charger, a phase bounce paused it again and its resume waits in the
+  channel, the charger does not report charging, and another sub-minimum value arrives
+- **THEN** the pause displaces the resume and the resume is never sent
 
 #### Scenario: a sub-minimum value after a start
 - **WHEN** the adapter paused the charger, `cmd.charge.start` resumed it, and a sub-minimum value
