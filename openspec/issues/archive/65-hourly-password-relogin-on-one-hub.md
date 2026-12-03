@@ -34,3 +34,9 @@ resend the password, and calls the password login a security risk.
 ## What would close it
 Read the `exp` of a fresh refresh token, or the `expiresIn` line from PR #223, in a field or test login. If refresh
 tokens now live less than 25 h, change the re-login rule; otherwise find out why the stored expiry stayed old.
+
+Closed by `relogin-lead-two-hours` (2026-12-03): `reloginLead` is 2 h, two lifetimes of the 60-minute access token,
+so a session with hours left is refreshed and the password logs in only in the session's last 2 hours; a refresh
+Easee rejects still falls back to the password login. The refresh token's lifetime is still inferred: if the
+`refreshExpiresAt=` field from `log-refresh-token-expiry` shows refresh tokens living less than about 3 h, every
+exchange still logs in and this needs reopening.

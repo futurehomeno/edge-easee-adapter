@@ -710,11 +710,9 @@ func TestReloginWhenTheSessionEnded(t *testing.T) {
 	assert.True(t, notifier.NoEventsReceived())
 }
 
-// Refreshes come about a day apart, so a lead any shorter than the access token's lifetime would
-// mostly miss the last one before the session ends.
-func TestReloginInsteadOfRefreshInTheSessionsLastDay(t *testing.T) {
+func TestReloginInsteadOfRefreshInTheSessionsLastHours(t *testing.T) {
 	hook := logtest.NewLocal(log.StandardLogger())
-	endsAt := time.Now().Add(20 * time.Hour)
+	endsAt := time.Now().Add(90 * time.Minute)
 	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(2*time.Minute), endsAt))
 	session := newSession()
 
@@ -729,12 +727,30 @@ func TestReloginInsteadOfRefreshInTheSessionsLastDay(t *testing.T) {
 	assert.Contains(t, infoMessages(hook), "[auth] Log in again with the stored password: session ends at "+endsAt.Format(time.RFC3339))
 }
 
-// The session still has up to a day left, so a login failing for a reason other than the password
-// must not cost it.
-func TestFailedReloginInTheSessionsLastDayFallsBackToRefresh(t *testing.T) {
+// Easee's access token lives an hour, so a session with hours left is refreshed: a password login at every
+// exchange is what issue 65 found in the field.
+func TestRefreshWhileTheSessionHasHoursLeft(t *testing.T) {
 	t.Parallel()
 
 	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(20*time.Hour)))
+	session := newSession()
+
+	httpClient := mockapi.NewHTTPClient(t)
+	httpClient.On("RefreshToken", "old access token", credentials.Credentials().RefreshToken).Return(session, nil).Once()
+
+	authenticator := newAuthenticator(t, httpClient, credentials, fakes.NewNotifier(t), time.Hour)
+
+	token, err := authenticator.AccessToken()
+	require.NoError(t, err)
+	assert.Equal(t, session.AccessToken, token)
+}
+
+// The session still has up to two hours left, so a login failing for a reason other than the password
+// must not cost it.
+func TestFailedReloginInTheSessionsLastHoursFallsBackToRefresh(t *testing.T) {
+	t.Parallel()
+
+	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(90*time.Minute)))
 	session := newSession()
 
 	httpClient := mockapi.NewHTTPClient(t)
@@ -749,11 +765,11 @@ func TestFailedReloginInTheSessionsLastDayFallsBackToRefresh(t *testing.T) {
 	assert.Equal(t, config.Secret("pwd"), credentials.Credentials().Password)
 }
 
-// A changed password ends the session when the refresh token does, not up to a day early.
-func TestRejectedPasswordInTheSessionsLastDayFallsBackToRefresh(t *testing.T) {
+// A changed password ends the session when the refresh token does, not up to two hours early.
+func TestRejectedPasswordInTheSessionsLastHoursFallsBackToRefresh(t *testing.T) {
 	t.Parallel()
 
-	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(20*time.Hour)))
+	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(90*time.Minute)))
 	session := newSession()
 
 	httpClient := mockapi.NewHTTPClient(t)
@@ -774,7 +790,7 @@ func TestRejectedPasswordInTheSessionsLastDayFallsBackToRefresh(t *testing.T) {
 func TestFailedReloginThenRejectedRefreshStaysTransient(t *testing.T) {
 	t.Parallel()
 
-	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(20*time.Hour)))
+	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(90*time.Minute)))
 
 	httpClient := mockapi.NewHTTPClient(t)
 	httpClient.On("Login", "user", "pwd").Return(nil, errors.New("login request failed, status code: 500")).Once()
@@ -793,7 +809,7 @@ func TestFailedReloginThenRejectedRefreshStaysTransient(t *testing.T) {
 func TestRejectedPasswordThenFailedRefreshKeepsTheSession(t *testing.T) {
 	t.Parallel()
 
-	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(20*time.Hour)))
+	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(90*time.Minute)))
 
 	httpClient := mockapi.NewHTTPClient(t)
 	httpClient.On("Login", "user", "pwd").

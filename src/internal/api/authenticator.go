@@ -24,10 +24,9 @@ const (
 
 	logoutAddress = "pt:j1/mt:cmd/rt:ad/rn:easee/ad:1"
 
-	// Easee ends a session 60 days after the password login and refreshing never moves that, so
-	// this close to the end the stored password starts a new session instead. It must exceed the
-	// access token's lifetime (60 min in field logs), so the last refresh before the end falls inside it.
-	reloginLead = 25 * time.Hour
+	// This close to the refresh token's end the stored password starts a new session instead: two lifetimes
+	// of the 60-minute access token, so an hourly exchange falls inside it. 25 h logged in at every exchange (issue 65).
+	reloginLead = 2 * time.Hour
 )
 
 // publisher narrows fimpgo.MqttTransport to what the auth-loss path calls, so a successful
