@@ -16,3 +16,7 @@ charger with no usable cached leg, which is idle, so the repeated set bounces no
 
 Open question: is the gap short enough to ignore, or should a request outrank an internal-mode
 observation that matches a target sent before it?
+
+## Outcome (2026-12-03)
+Accepted by the user: the flip needs an idle charger with no cached leg, so the repeated set bounces no session.
+Reopen if a hub log shows a session bounced by a report in that gap.

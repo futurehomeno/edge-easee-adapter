@@ -17,3 +17,7 @@ machines.
 
 ## What would close it
 The next cliffhanger release the adapter pins, a tag that was never moved.
+
+## Outcome (2026-12-03)
+Accepted by the user: `v1.5.6` stays pinned, with `GOPRIVATE` set in CI and on the developer machines. The next
+cliffhanger bump retires it.
