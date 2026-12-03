@@ -94,7 +94,8 @@ While the adapter remembers its own pause, a further sub-minimum value SHALL sen
 pause nor a re-sync, unless the charger's cached reported state is charging (a power reading not
 older than the state counts): then the pause SHALL be sent again, since something else resumed the
 charger (issue 32). The cached state SHALL be read even while the stream is down, so a lost stream
-does not skip a pause that is needed.
+does not skip a pause that is needed. A pause waiting in the channel that Easee then refuses SHALL
+clear that memory, so the next sub-minimum value sends the pause again.
 
 Every value, 0 A included, SHALL reach the controller through the framework's chargepoint handler,
 which sends the current-session report on success and answers a failure with one error report. The
@@ -117,6 +118,11 @@ controller SHALL be called once per command. The framework checks a max current 
 #### Scenario: a repeated sub-minimum value while the charger charges
 - **WHEN** the adapter paused the charger, the charger reports charging (resumed from the Easee app,
   for example), and another sub-minimum value arrives
+- **THEN** the pause-charging command is sent again
+
+#### Scenario: a repeated sub-minimum value after a refused deferred pause
+- **WHEN** a sub-minimum value's pause waited in the channel, Easee refused it, the charger does not
+  report charging, and another sub-minimum value arrives
 - **THEN** the pause-charging command is sent again
 
 #### Scenario: a sub-minimum value after a start

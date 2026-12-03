@@ -439,6 +439,11 @@ func (c *controller) sendPending() {
 
 	err := c.send(*cmd)
 	if err != nil {
+		// A refused pause must not suppress the next one. A bounce's pause leaves the mark of a pause it interrupted.
+		if cmd.stop && promoted == nil {
+			c.offeredPause.Store(false)
+		}
+
 		c.answer(cmd, err)
 
 		// The pair's first half never reached Easee, so its promoted second half must not go

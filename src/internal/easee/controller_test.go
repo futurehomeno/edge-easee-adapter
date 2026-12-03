@@ -4201,6 +4201,31 @@ func TestController_SetChargepointOfferedCurrent_SubMinimumAfterAStartPausesAgai
 	clientMock.AssertNumberOfCalls(t, "StopCharging", 2)
 }
 
+// A refused deferred pause did not pause the charger, so the next value repeats it although no charging is reported.
+func TestController_SetChargepointOfferedCurrent_FailedDeferredPauseIsRepeated(t *testing.T) {
+	clk := clock.Mock(time.Date(2026, time.December, 3, 1, 0, 0, 0, time.UTC))
+	t.Cleanup(clock.Restore)
+
+	cacheMock := requestedCache(t)
+	cacheMock.On("ChargerState").Return(chargepoint.StateReadyToCharge, clk.Now()).Maybe()
+	cacheMock.On("TotalPower").Return(0.0, time.Time{}).Maybe()
+
+	stopped := make(chan struct{}, 1)
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("UpdateDynamicCurrent", "test-charger", float64(16)).Return(nil).Once()
+	clientMock.On("StopCharging", "test-charger").Return(assert.AnError).Once()
+	clientMock.On("StopCharging", "test-charger").Return(nil).Once().Run(signal(stopped))
+
+	ctrl := newTestController(t, nil, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), minCurrentConfig())
+
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(16))
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(0))
+	clk.Add(20 * time.Second)
+	require.NoError(t, ctrl.SetChargepointOfferedCurrent(0))
+	clk.Add(20 * time.Second)
+	awaitDeferred(t, stopped)
+}
+
 func TestController_SetChargepointOfferedCurrent_UserStopIsNotResumed(t *testing.T) {
 	clk := clock.Mock(time.Date(2026, time.November, 22, 1, 0, 0, 0, time.UTC))
 	t.Cleanup(clock.Restore)
