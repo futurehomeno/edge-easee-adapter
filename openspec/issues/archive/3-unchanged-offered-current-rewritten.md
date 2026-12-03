@@ -13,3 +13,11 @@ spaced more than 30 s apart therefore reach Easee every time, even when the valu
 Open question: is that rewrite meant as a refresh (for example in case Easee or the charger drops the
 dynamic current), or should an unchanged value be skipped for longer, until the charger reports a
 different offered current or a session starts? Neither the spec nor the code states the reason.
+
+## Outcome (2026-12-03)
+Decided by the operator: an unchanged value is skipped for longer, until the charger reports a different one
+(change `fewer-charging-writes`). Past `offered_current_wait_time` the dedup compares with the charger's dynamic
+current (observation 48): a value the charger still reports is not written again. A reboot or an unplug, which clear
+the dynamic limit on Easee, and a session end, which clears the requested value, let the next value through. Easee's
+settings write forwards only a changed value and is rate limited to 20 requests per minute
+(`openspec/docs/easee-cloud-api.json`), so the rewrites only spent that budget.
