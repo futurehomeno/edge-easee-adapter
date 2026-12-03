@@ -16,8 +16,8 @@ import (
 // TestUninstall_resetAndReMigrate pins what the Uninstall reset leaves behind. Since
 // cliffhanger v1.3.4 storage.Reset zeroes the model before reloading the defaults, so every
 // config field the packaged defaults do not carry is genuinely cleared - selected_devices,
-// auth_backoff, auth_max_unauthorized and config_version. The dropped version makes the next
-// boot re-run migrations 0->8, which must be harmless.
+// auth_max_unauthorized and config_version. The dropped version makes the next boot re-run
+// migrations 0->10, which must be harmless.
 func TestUninstall_resetAndReMigrate(t *testing.T) {
 	t.Parallel()
 
@@ -49,22 +49,21 @@ func TestUninstall_resetAndReMigrate(t *testing.T) {
 	// is accepted - the user re-runs the Configure step.
 	assert.Nil(t, cfgSvc.SelectedDevices())
 	assert.Zero(t, cfg.ConfigVersion)
-	assert.Empty(t, cfg.AuthBackoff.InitialBackoff)
 	assert.Empty(t, cfg.AuthMaxUnauthorized)
 
 	// Present in the packaged defaults: restored, not blanked. WorkDir is json:"-" and comes
 	// back from config.Service.Reset.
 	assert.Equal(t, workDir, cfg.WorkDir)
+	assert.Equal(t, "1m", cfg.AuthBackoff.InitialBackoff)
 	assert.Equal(t, "https://api.easee.com", cfgSvc.EaseeBaseURL())
 	assert.Equal(t, 30*time.Second, cfgSvc.OfferedCurrentWaitTime())
 	assert.Equal(t, 10*time.Second, cfgSvc.EnergyLifetimeInterval())
 	assert.Equal(t, 20*time.Minute, cfgSvc.PollingInterval())
 	assert.True(t, credentials.Credentials().Empty())
 
-	// The next boot re-runs every migration. It only restores what the reset produced: the
-	// authenticator backoff is rebuilt from the legacy block the defaults still ship, the two
-	// value migrations find the current defaults and do nothing, and the credential migration
-	// has nothing to move.
+	// The next boot re-runs every migration. It only restores what the reset produced: 2->3
+	// finds no legacy authenticator backoff and keeps the packaged one, the two value migrations
+	// find the current defaults and do nothing, and the credential migration has nothing to move.
 	require.NoError(t, migrateConfig(cfgSvc, credentials))
 
 	assert.Equal(t, 10, cfg.ConfigVersion)

@@ -25,3 +25,8 @@ unit and watch `systemctl status easee`: it is restarted every 10 seconds and ne
 A decision: if the adapter shall never give up, remove the two `StartLimit*` lines (or set `StartLimitIntervalSec=0`)
 so the file says so; if a crash loop shall stop, raise `StartLimitIntervalSec` above `5 × RestartSec` (for example
 120 as in the energy guard). Then add the limit to the "Service Unit" requirement.
+
+## Outcome (2026-12-03)
+Decided by the user: the adapter never gives up. Closed by change `config-and-packaging-cleanup`: the two
+`StartLimit*` lines are replaced by `StartLimitIntervalSec=0`, which turns the limit off even on a hub whose
+`system.conf` changes systemd's defaults, and the `packaging` "Service Unit" requirement says the unit never gives up.
