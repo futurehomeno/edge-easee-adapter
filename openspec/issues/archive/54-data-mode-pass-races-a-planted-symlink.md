@@ -10,3 +10,8 @@ for a symlink to a root-owned directory.
 
 Close: change modes without following links (e.g. run the pass as `easee` via fh-drop, or `chmod` from
 inside each directory with no-follow), then drop the limitation from packaging "Symlink Defences In postinst".
+
+## Outcome (2026-12-03)
+Closed by PR #251: both `find -exec chmod` passes over the data tree run as `easee` through `fh-drop`, so a swapped-in
+symlink gains root nothing. Change `postinst-r3-fh-drop` drops the limitation from packaging "Symlink Defences In
+postinst" and moves the planted-secrets-link `rm` under `fh-drop` too.

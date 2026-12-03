@@ -75,7 +75,7 @@ func runPostinst(t *testing.T, fn string, stubs map[string]string) (out, calls s
 	}
 
 	// Only the functions: the dispatch at the bottom would run the whole configure as root.
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", `eval "$(sed '/^case /,$d' "$0")"; "$1"`, postinstScript, fn) //nolint:gosec // fn names a postinst function from the tests
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", `eval "$(sed '/^case /,$d' "$0")"; eval "$1"`, postinstScript, fn) //nolint:gosec // fn is a postinst function call from the tests
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "CALLS="+callsFile)
 
 	b, err := cmd.CombinedOutput()
@@ -113,4 +113,29 @@ func TestPostinst_LogModesRunAsEasee(t *testing.T) {
 	})
 
 	assert.Equal(t, "fh-drop easee chmod -R u=rwX,go=rX /var/log/futurehome/easee\n", calls)
+}
+
+func TestPostinst_PlantedSecretsLinksRemovedAsEasee(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	require.NoError(t, os.Mkdir(data, 0o755)) //nolint:gosec
+	names := []string{"secrets.json", "secrets.json.bak", "config.json.bak"}
+	for _, n := range names {
+		require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(data, n)))
+	}
+
+	out, calls := runPostinst(t, "NEW_DATA='"+root+"'; set_data_modes", map[string]string{
+		"chown":   "exit 0",
+		"rm":      `echo "root rm $*" >> "$CALLS"`,
+		"fh-drop": `echo "fh-drop $*" >> "$CALLS"`,
+	})
+
+	assert.NotContains(t, calls, "root rm")
+	for _, n := range names {
+		f := filepath.Join(data, n)
+		assert.Contains(t, calls, "fh-drop easee rm -f "+f+"\n")
+		assert.Contains(t, out, "Warning: "+f+" is a symlink, removing")
+	}
 }
