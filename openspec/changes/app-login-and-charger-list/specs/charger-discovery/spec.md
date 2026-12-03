@@ -10,7 +10,7 @@ initialization - SHALL go through one cache that reuses a successfully fetched l
 limits `GET /api/chargers` to 2 requests a minute and setup sends the login, the manifest polls and `Configure` close
 together. A failed fetch SHALL NOT be cached. A login SHALL drop the cached list once the authenticator has accepted it
 and before it seeds the chargers, so a list read with the previous session is never reused; a refused login SHALL
-keep it, because the session it was read with stays; a logout SHALL drop it too. A re-seed refused because selected chargers are missing from the list SHALL drop it, so each attempt of the
+keep it, because the session it was read with stays; a logout and an uninstall SHALL drop it too. A re-seed refused because selected chargers are missing from the list SHALL drop it, so each attempt of the
 retry budget judges a fresh list.
 
 #### Scenario: back-to-back manifest requests
@@ -27,7 +27,8 @@ retry budget judges a fresh list.
   that list
 
 #### Scenario: cache expired, failed or account changed
-- **WHEN** the previous fetch failed, is older than 1 minute, or a successful login or a logout happened since
+- **WHEN** the previous fetch failed, is older than 1 minute, or a successful login, a logout or an uninstall
+  happened since
 - **THEN** the next read fetches the chargers again
 
 #### Scenario: refused login keeps the list

@@ -192,6 +192,11 @@ func TestApplication_ChargerListIsSharedAcrossReads(t *testing.T) { //nolint:par
 	_, err = a.GetManifest()
 	require.NoError(t, err)
 	clientMock.AssertNumberOfCalls(t, "Chargers", 3)
+
+	adapterMock.On("DestroyAllThings").Return(nil)
+	require.NoError(t, a.Uninstall())
+	require.NoError(t, a.Configure(&config.Config{PublicConfig: config.PublicConfig{SelectedDevices: selection.Selection{"1"}}}))
+	clientMock.AssertNumberOfCalls(t, "Chargers", 4)
 }
 
 // Each attempt of the missing-charger budget must judge a fresh list, or one cached partial

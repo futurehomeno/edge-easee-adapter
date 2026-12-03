@@ -16,7 +16,8 @@
   with a stored session the error is returned and the state is left as it was.
 - Every charger list read goes through one cache that keeps a successful list for 1 minute. A login drops it
   once the authenticator has accepted it, before it seeds, so it never seeds from a list read with another session;
-  a refused login keeps it, as it keeps the session; a logout drops it as before. A re-seed refused because selected chargers are missing drops it too, so each
+  a refused login keeps it, as it keeps the session; a logout drops it as before, and an uninstall drops it too, since
+  `Configure` now reads it. A re-seed refused because selected chargers are missing drops it too, so each
   attempt of the missing-charger budget judges a fresh list rather than one cached response spending it all.
 
 ## Impact

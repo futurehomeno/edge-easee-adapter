@@ -291,6 +291,8 @@ func (a *application) RefreshToken() {
 
 func (a *application) Uninstall() error {
 	log.Info("[app] Uninstall requested: destroying things and resetting config")
+	// Deferred: a concurrent manifest may cache the old account's chargers while the steps below run.
+	defer a.dropCachedChargers()
 
 	// Every step runs even if an earlier one fails: credentials live in their own secrets
 	// store, so a failed config reset must not leave the Easee tokens on the hub.
