@@ -126,7 +126,7 @@ func TestApplication_GetManifest_CachesChargerList(t *testing.T) { //nolint:para
 	expectFetch(nil)
 	getManifest()
 	getManifest()
-	mockClock.Add(9 * time.Second)
+	mockClock.Add(59 * time.Second)
 	getManifest()
 
 	expectFetch(nil)
@@ -135,19 +135,81 @@ func TestApplication_GetManifest_CachesChargerList(t *testing.T) { //nolint:para
 
 	expectFetch(nil)
 	expectFetch(nil)
-	mockClock.Add(11 * time.Second)
+	mockClock.Add(61 * time.Second)
 	authMock.On("Logout").Return(nil).Run(func(mock.Arguments) { getManifest() })
 	require.NoError(t, a.Logout())
 	getManifest()
 
 	expectFetch(nil)
-	expectFetch(nil)
-	mockClock.Add(11 * time.Second)
+	mockClock.Add(61 * time.Second)
 	authMock.On("Login", "user", "pass").Return(errors.New("bad password")).Run(func(mock.Arguments) { getManifest() })
 	require.Error(t, a.Login(&cliffApp.LoginCredentials{Username: "user", Password: "pass"}))
 	getManifest()
 
-	clientMock.AssertNumberOfCalls(t, "Chargers", 7)
+	clientMock.AssertNumberOfCalls(t, "Chargers", 6)
+}
+
+// Easee allows two GET /api/chargers a minute, and setup sends the manifest, Configure and the
+// login close together.
+func TestApplication_ChargerListIsSharedAcrossReads(t *testing.T) { //nolint:paralleltest
+	mockClock := clock.Mock(time.Date(2022, time.September, 10, 8, 0, 0, 0, time.UTC))
+	t.Cleanup(clock.Restore)
+
+	loaderMock := mockedmanifest.NewLoader(t)
+	loaderMock.On("Load").Return(func() (*manifest.Manifest, error) { return test.LoadManifest(t), nil })
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("Chargers").Return([]model.Charger{{ID: "1"}}, nil)
+	clientMock.On("ChargerDetails", "1").Return(model.ChargerDetails{}, nil)
+	clientMock.On("Ping").Return(nil)
+
+	authMock := mockapi.NewAuthenticator(t)
+
+	adapterMock := mockedadapter.NewAdapter(t)
+	adapterMock.On("EnsureThings", mock.Anything).Return(nil)
+
+	signalRMock := mocksignalr.NewClient(t)
+	signalRMock.On("Start")
+
+	lc := lifecycle.New(nil)
+	lc.MarkRunning()
+
+	cfgService := config.NewService(fakes.NewConfigStorage(t, &config.Config{}, config.Factory))
+	a := app.New(adapterMock, cfgService, lc, loaderMock, clientMock, authMock, signalRMock, newCredentialsStore(t, config.Credentials{}), nil)
+
+	_, err := a.GetManifest()
+	require.NoError(t, err)
+
+	mockClock.Add(59 * time.Second)
+	require.NoError(t, a.Configure(&config.Config{PublicConfig: config.PublicConfig{SelectedDevices: selection.Selection{"1"}}}))
+	clientMock.AssertNumberOfCalls(t, "Chargers", 1)
+
+	mockClock.Add(2 * time.Second)
+	authMock.On("Login", "user", "pass").Return(nil).Run(func(mock.Arguments) { _, _ = a.GetManifest() })
+	require.NoError(t, a.Login(&cliffApp.LoginCredentials{Username: "user", Password: "pass"}))
+	clientMock.AssertNumberOfCalls(t, "Chargers", 3)
+
+	_, err = a.GetManifest()
+	require.NoError(t, err)
+	clientMock.AssertNumberOfCalls(t, "Chargers", 3)
+
+	adapterMock.On("DestroyAllThings").Return(nil)
+	require.NoError(t, a.Uninstall())
+	require.NoError(t, a.Configure(&config.Config{PublicConfig: config.PublicConfig{SelectedDevices: selection.Selection{"1"}}}))
+	clientMock.AssertNumberOfCalls(t, "Chargers", 4)
+}
+
+// Each attempt of the missing-charger budget must judge a fresh list, or one cached partial
+// response spends the whole budget and the charger's thing is pruned within a minute.
+func TestApplication_Configure_RefusedPartialListIsNotReused(t *testing.T) {
+	t.Parallel()
+
+	h := newSelectionHarness(t, []model.Charger{{ID: "123"}}, nil, []string{"123", "456"}, nil)
+
+	require.ErrorContains(t, h.app.Configure(&config.Config{}), "not found in chargers list")
+	require.ErrorContains(t, h.app.Configure(&config.Config{}), "not found in chargers list")
+
+	h.client.AssertNumberOfCalls(t, "Chargers", 2)
 }
 
 func TestApplication_Configure_RejectsWrongModelType(t *testing.T) {
@@ -275,6 +337,7 @@ func TestApplication_Login(t *testing.T) { //nolint:paralleltest
 	tests := []struct {
 		name                string
 		loginData           *cliffApp.LoginCredentials
+		credentials         config.Credentials
 		setLifecycle        func(lc *lifecycle.Lifecycle)
 		mockAdapter         func(a *mockedadapter.Adapter)
 		mockClient          func(c *mockapi.Client)
@@ -341,6 +404,7 @@ func TestApplication_Login(t *testing.T) { //nolint:paralleltest
 				Username: "test-user",
 				Password: "test-password",
 			},
+			credentials: config.Credentials{AccessToken: "access", RefreshToken: "refresh"},
 			setLifecycle: func(lc *lifecycle.Lifecycle) {
 				lc.SetAppHealth(lifecycle.AppHealthRunning, nil)
 				lc.SetAuthState(lifecycle.AuthStateAuthenticated)
@@ -351,6 +415,26 @@ func TestApplication_Login(t *testing.T) { //nolint:paralleltest
 				a.
 					On("Login", "test-user", "test-password").
 					Return(errors.New("oops"))
+			},
+			wantErr: true,
+			lifecycleAssertions: func(lc *lifecycle.Lifecycle) {
+				assert.Equal(t, lifecycle.AppHealthRunning, lc.AppHealth())
+				assert.Equal(t, lifecycle.AuthStateAuthenticated, lc.AuthState())
+				assert.Equal(t, lifecycle.ConnStateConnected, lc.ConnectionState())
+				assert.Equal(t, lifecycle.ConfigStateConfigured, lc.ConfigState())
+			},
+		},
+		{
+			name: "a refused login with no stored session leaves the app not configured",
+			loginData: &cliffApp.LoginCredentials{
+				Username: "test-user",
+				Password: "test-password",
+			},
+			setLifecycle: func(lc *lifecycle.Lifecycle) {
+				lc.MarkNotConfigured()
+			},
+			mockAuthenticator: func(a *mockapi.Authenticator) {
+				a.On("Login", "test-user", "test-password").Return(errors.New("oops"))
 			},
 			wantErr: true,
 			lifecycleAssertions: func(lc *lifecycle.Lifecycle) {
@@ -499,7 +583,7 @@ func TestApplication_Login(t *testing.T) { //nolint:paralleltest
 			adapterMock.On("Things").Return([]adapter.Thing{}).Maybe()
 
 			cfgService := config.NewService(fakes.NewConfigStorage(t, &config.Config{}, config.Factory))
-			application := app.New(adapterMock, cfgService, lc, nil, clientMock, authMock, signalRClientMock, newCredentialsStore(t, config.Credentials{}), nil)
+			application := app.New(adapterMock, cfgService, lc, nil, clientMock, authMock, signalRClientMock, newCredentialsStore(t, tt.credentials), nil)
 
 			err := application.Login(tt.loginData)
 
