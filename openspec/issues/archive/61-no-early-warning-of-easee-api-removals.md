@@ -24,3 +24,10 @@ Assumed: Easee will use the headers or the spec before removing the next endpoin
 
 ## What would close it
 A change adding one or both, or a recorded decision not to.
+
+## Outcome (2026-12-03)
+Closed by `warn-easee-deprecation`: every Easee REST answer, whatever its status, is checked for
+`Deprecation` and `Sunset`; the first one per method and path (charger IDs as `{id}`) logs
+`[api] Easee flags <METHOD> <path> deprecated: Deprecation=… Sunset=… Link=…` at warning level, once
+per process. The weekly CI comparison of Easee's OpenAPI spec was not added; it stays an option if
+Easee keeps removing endpoints without the headers, as it did with `/health`.
