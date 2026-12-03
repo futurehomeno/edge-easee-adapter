@@ -3,4 +3,4 @@
 - [x] The mocked ping error in the connector test names the profile URL
 - [x] Easee's deprecation page and OpenAPI spec saved under `openspec/docs/`; README links point to `developer.easee.com`
 - [x] Issues recorded for the findings outside this scope (59-64, note on 56)
-- [ ] After a test build on a hub: `[auth] API client reconnected` is logged, the periodic report runs and `cmd.ping.send` answers `success`
+- [ ] After a test build on a hub: the app connection state is connected, the periodic report runs and `cmd.ping.send` answers `success` (`[auth] API client reconnected` is logged only when the ping recovers without a restart)
