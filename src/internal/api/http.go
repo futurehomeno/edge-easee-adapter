@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/futurehomeno/cliffhanger/auth"
@@ -36,7 +38,7 @@ const (
 	loginURI        = "/api/accounts/login"
 	tokenRefreshURI = "/api/accounts/refresh_token" //nolint:gosec
 	chargersURI     = "/api/chargers"
-	healthURI       = "/health"
+	profileURI      = "/api/accounts/profile"
 
 	chargerConfigURITemplate   = "/api/chargers/%s/config"
 	chargerSiteURITemplate     = "/api/chargers/%s/site"
@@ -44,7 +46,6 @@ const (
 	chargerStopURITemplate     = "/api/chargers/%s/commands/pause_charging"
 	cableLockURITemplate       = "/api/chargers/%s/commands/lock_state"
 	phaseModeURITemplate       = "/api/chargers/%s/commands/set_phase_mode"
-	chargerSessionsURITemplate = "/api/sessions/charger/%s/sessions/descending?limit=2"
 	chargerDetailsURITemplate  = "/api/chargers/%s/details?alwaysGetChargerAccessLevel=false"
 
 	authorizationHeader = "Authorization"
@@ -72,9 +73,12 @@ type HTTPClient interface {
 	Ping(accessToken string) error
 }
 
+var idSegment = regexp.MustCompile(`[^/]*\d[^/]*`)
+
 type httpClient struct {
 	httpClient *http.Client
 	baseURL    string
+	deprecated sync.Map
 }
 
 func NewHTTPClient(http *http.Client, baseURL string) HTTPClient {
@@ -96,7 +100,7 @@ func (c *httpClient) Login(userName, password string) (*model.Credentials, error
 		return nil, errors.Wrap(err, "failed to create login request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, transportError(err)
 	}
@@ -140,7 +144,7 @@ func (c *httpClient) RefreshToken(accessToken, refreshToken string) (*model.Cred
 		return nil, errors.Wrap(err, "failed to create token refresh request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, transportError(err)
 	}
@@ -234,24 +238,22 @@ func (c *httpClient) ChargerDetails(accessToken string, chargerID string) (model
 }
 
 func (c *httpClient) Ping(accessToken string) error {
-	req, err := httpclient.NewJSONRequest(context.Background(), http.MethodGet, c.baseURL+healthURI, nil,
-		map[string]string{authorizationHeader: c.bearerTokenHeader(accessToken)})
-	if err != nil {
-		return errors.Wrap(err, "failed to create ping request")
-	}
+	return c.getResponse(&struct{}{}, c.baseURL+profileURI, accessToken)
+}
 
+func (c *httpClient) do(req *http.Request) (*http.Response, error) {
 	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return transportError(err)
+	if err != nil || resp.Header.Get("Deprecation") == "" && resp.Header.Get("Sunset") == "" {
+		return resp, err
 	}
 
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return c.handleFailedResponse(resp, "ping request failed: unexpected status code")
+	endpoint := resp.Request.Method + " " + idSegment.ReplaceAllString(resp.Request.URL.Path, "{id}")
+	if _, warned := c.deprecated.LoadOrStore(endpoint, true); !warned {
+		log.Warnf("[api] Easee flags %s deprecated: Deprecation=%s Sunset=%s Link=%s", endpoint,
+			resp.Header.Get("Deprecation"), resp.Header.Get("Sunset"), strings.Join(resp.Header.Values("Link"), ", "))
 	}
 
-	return nil
+	return resp, nil
 }
 
 func (c *httpClient) buildURL(path string, args ...any) string {
@@ -318,7 +320,7 @@ func (c *httpClient) postCommand(accessToken, url string, body any, message stri
 		return errors.Wrap(err, "failed to create "+message)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return transportError(err)
 	}
@@ -343,7 +345,7 @@ func (c *httpClient) getResponse(state any, url, accessToken string) error {
 		return errors.Wrap(err, "failed to create request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return transportError(err)
 	}

@@ -4,8 +4,8 @@
 An edge-app adapter for Easee Home EV charger.
 
 ## Development utilities
-* Easee charger documentation (https://developer.easee.cloud/docs)
-* Easee API documentation (https://developer.easee.cloud/reference)
+* Easee charger documentation (https://developer.easee.com/docs)
+* Easee API documentation (https://developer.easee.com/reference)
 
 ### Some of the useful messages:  
 

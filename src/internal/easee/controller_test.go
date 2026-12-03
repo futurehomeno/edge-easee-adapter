@@ -3748,7 +3748,7 @@ func TestConnector_PingFailureIsLogged(t *testing.T) {
 
 	clientMock := mockapi.NewClient(t)
 	clientMock.On("Ping").Return(router.NewError(fimptype.ErrorCodeUnauthorized, "Easee refused the credentials",
-		errors.New("GET https://api.easee.com/health: ping request failed, status code: 401")))
+		errors.New("GET https://api.easee.com/api/accounts/profile: unexpected status code, status code: 401, body: \"\"")))
 
 	connector := easee.NewConnector(mockedsignalr.NewManager(t), clientMock, "test-charger", nil, nil, nil, nil, nil)
 
@@ -3756,7 +3756,7 @@ func TestConnector_PingFailureIsLogged(t *testing.T) {
 
 	require.Len(t, hook.AllEntries(), 1)
 	assert.Contains(t, hook.LastEntry().Message, "test-charger")
-	assert.Contains(t, hook.LastEntry().Message, "GET https://api.easee.com/health")
+	assert.Contains(t, hook.LastEntry().Message, "GET https://api.easee.com/api/accounts/profile")
 	assert.Contains(t, hook.LastEntry().Message, "status code: 401")
 }
 

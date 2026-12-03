@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -219,6 +220,55 @@ func TestClient_LogsAccessTokenLifetime(t *testing.T) {
 			assert.Equal(t, want, entry.Message)
 		})
 	}
+}
+
+func TestClient_LogsDeprecationHeaders(t *testing.T) {
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(hook.Reset)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/config"):
+			w.Header().Set("Deprecation", "@1767225600")
+			w.Header().Set("Sunset", "Fri, 01 Jan 2027 00:00:00 GMT")
+			w.Header().Set("Link", `<https://api.easee.com/api/v2/config>; rel="successor-version"`)
+		case strings.HasSuffix(r.URL.Path, "/settings"):
+			w.Header().Set("Sunset", "Fri, 01 Jan 2027 00:00:00 GMT")
+			w.WriteHeader(http.StatusAccepted)
+		case r.URL.Path == "/api/accounts/profile":
+			http.Redirect(w, r, "/api/accounts/me", http.StatusMovedPermanently)
+
+			return
+		case r.URL.Path == "/api/accounts/me":
+			w.Header().Set("Deprecation", "@1767225600")
+		}
+
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+
+	client := api.NewHTTPClient(server.Client(), server.URL)
+
+	_, err := client.ChargerConfig(test.AccessToken, "XX12345")
+	require.NoError(t, err)
+	_, err = client.ChargerConfig(test.AccessToken, "YY67890")
+	require.NoError(t, err)
+	_, err = client.ChargerSiteInfo(test.AccessToken, "XX12345")
+	require.NoError(t, err)
+	require.NoError(t, client.UpdateMaxCurrent(test.AccessToken, "XX12345", 16))
+	require.NoError(t, client.Ping(test.AccessToken))
+
+	var got []string
+	for _, entry := range hook.AllEntries() {
+		assert.Equal(t, log.WarnLevel, entry.Level)
+		got = append(got, entry.Message)
+	}
+
+	assert.Equal(t, []string{
+		`[api] Easee flags GET /api/chargers/{id}/config deprecated: Deprecation=@1767225600 Sunset=Fri, 01 Jan 2027 00:00:00 GMT Link=<https://api.easee.com/api/v2/config>; rel="successor-version"`,
+		`[api] Easee flags POST /api/chargers/{id}/settings deprecated: Deprecation= Sunset=Fri, 01 Jan 2027 00:00:00 GMT Link=`,
+		`[api] Easee flags GET /api/accounts/me deprecated: Deprecation=@1767225600 Sunset= Link=`,
+	}, got)
 }
 
 //nolint:dupl
@@ -762,17 +812,19 @@ func TestClient_Ping(t *testing.T) {
 		serverHandler    http.Handler
 		forceServerError bool
 		wantErr          bool
+		wantCode         fimptype.ErrorCodeT
 	}{
 		{
 			name:        "successful call to Easee API",
 			accessToken: test.AccessToken,
 			serverHandler: newTestHandler(t, call{
 				requestMethod: http.MethodGet,
-				requestPath:   "/health",
+				requestPath:   "/api/accounts/profile",
 				requestHeaders: map[string]string{
 					"Authorization": "Bearer test.access.token",
 				},
 				responseCode: http.StatusOK,
+				responseBody: `{"userId":1,"eMail":"user@example.com"}`,
 			}),
 		},
 		{
@@ -780,11 +832,44 @@ func TestClient_Ping(t *testing.T) {
 			accessToken: test.AccessToken,
 			serverHandler: newTestHandler(t, call{
 				requestMethod: http.MethodGet,
-				requestPath:   "/health",
+				requestPath:   "/api/accounts/profile",
 				requestHeaders: map[string]string{
 					"Authorization": "Bearer test.access.token",
 				},
 				responseCode: http.StatusInternalServerError,
+			}),
+			wantErr: true,
+		},
+		{
+			name:        "token refused",
+			accessToken: test.AccessToken,
+			serverHandler: newTestHandler(t, call{
+				requestMethod: http.MethodGet,
+				requestPath:   "/api/accounts/profile",
+				responseCode:  http.StatusUnauthorized,
+			}),
+			wantErr:  true,
+			wantCode: fimptype.ErrorCodeUnauthorized,
+		},
+		{
+			name:        "access forbidden",
+			accessToken: test.AccessToken,
+			serverHandler: newTestHandler(t, call{
+				requestMethod: http.MethodGet,
+				requestPath:   "/api/accounts/profile",
+				responseCode:  http.StatusForbidden,
+			}),
+			wantErr:  true,
+			wantCode: fimptype.ErrorCodeUnauthorized,
+		},
+		{
+			name:        "body does not decode",
+			accessToken: test.AccessToken,
+			serverHandler: newTestHandler(t, call{
+				requestMethod: http.MethodGet,
+				requestPath:   "/api/accounts/profile",
+				responseCode:  http.StatusOK,
+				responseBody:  `<html>`,
 			}),
 			wantErr: true,
 		},
@@ -814,6 +899,12 @@ func TestClient_Ping(t *testing.T) {
 			err := c.Ping(tt.accessToken)
 			if tt.wantErr {
 				assert.Error(t, err)
+
+				if tt.wantCode != "" {
+					var coded *router.Error
+					require.ErrorAs(t, err, &coded)
+					assert.Equal(t, tt.wantCode, coded.Code)
+				}
 
 				return
 			}

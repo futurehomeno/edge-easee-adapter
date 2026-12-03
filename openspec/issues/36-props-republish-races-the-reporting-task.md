@@ -26,3 +26,5 @@ test and the same two stacks (write at handler.go:867, read in `SendMaxCurrentRe
 reader (`fimptype.Service.PropertyInteger`/`PropertyStrings` from cliffhanger's reporting task, the router and the
 sender) reads `Props` with no lock, so moving the write to another adapter goroutine only swaps which reader races;
 the fix needs a synchronised props setter in cliffhanger/fimpgo.
+Seen again on PR 252 run 47109269519 (commit f8e3111, 2026-12-03), the same test and the same two stacks; the rerun
+passed.
