@@ -24,3 +24,10 @@ other way is to keep the omission and only correct the comment and the log line.
 
 What would close it: one of the two applied in `src/cmd/factory.go` with a test of the log line, and the requirement's
 sentence about the omission rewritten to match.
+
+## Outcome (2026-12-03)
+Decided by the user: log the error. Closed by change `config-and-packaging-cleanup`: the line is
+`[config] Load credentials failed, starting logged out: <error>` and the outdated reason is gone from the comment.
+With cliffhanger v1.5.6 the error is narrower than described above: for the secrets file it names the path, the size
+and "not valid JSON" or "a value does not fit the model", nothing from the file. The load and log moved into
+`loadCredentialsStore` so `TestLoadCredentialsStore_unreadableFileLogsTheErrorAndStartsLoggedOut` can test the line.

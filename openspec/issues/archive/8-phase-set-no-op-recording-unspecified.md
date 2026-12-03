@@ -10,3 +10,8 @@ mode" expects the record. The change drops the wrong claim but does not specify 
 
 Open question: specify the no-op recording and the leg substitution in `phase-mode`, or leave them
 to the code and its tests?
+
+## Outcome (2026-12-03)
+Specified, no code change. Closed by change `config-and-packaging-cleanup`: "Applying A Phase Mode" states when a set
+whose target is already in effect records the request, when it re-records it over an earlier request, and the leg
+substitution of `legToRecord`, as `controller.go` does it.

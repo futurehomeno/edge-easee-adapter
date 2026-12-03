@@ -85,30 +85,34 @@ func getConfigService() *config.Service {
 
 func getCredentialsStore() *config.CredentialsStore {
 	if services.credentialsStore == nil {
-		services.credentialsStore = config.NewCredentialsStore(bootstrap.GetConfigurationDirectory())
-
-		// Logged, not fatal: a corrupt secrets file is otherwise a boot loop, and the degraded
-		// start already exists - Initialize marks the app not configured and a login rewrites
-		// the file. Unlike the migration below, nothing is lost by continuing that a restart
-		// would recover.
-		//
-		// The model is discarded rather than trusted: json.Unmarshal writes each field as it
-		// decodes, so a file that fails partway through leaves what it had already parsed
-		// behind - enough for the app to come up claiming a session it only half has. The
-		// error itself is not logged: cliffhanger's loadFile embeds the whole file body in it,
-		// which for secrets.json is the tokens.
-		if err := services.credentialsStore.Load(); err != nil {
-			services.credentialsStore.DiscardLoaded()
-
-			log.Errorf("[config] Load credentials failed, starting logged out (error omitted: it carries the file body)")
-		} else {
-			config.SealPlainSecrets(bootstrap.GetConfigurationDirectory(), services.credentialsStore)
-		}
-
-		config.PinSecretModes(bootstrap.GetConfigurationDirectory())
+		services.credentialsStore = loadCredentialsStore(bootstrap.GetConfigurationDirectory())
 	}
 
 	return services.credentialsStore
+}
+
+func loadCredentialsStore(workDir string) *config.CredentialsStore {
+	store := config.NewCredentialsStore(workDir)
+
+	// Logged, not fatal: a corrupt secrets file is otherwise a boot loop, and the degraded
+	// start already exists - Initialize marks the app not configured and a login rewrites
+	// the file. Unlike the migration below, nothing is lost by continuing that a restart
+	// would recover.
+	//
+	// The model is discarded rather than trusted: json.Unmarshal writes each field as it
+	// decodes, so a file that fails partway through leaves what it had already parsed
+	// behind - enough for the app to come up claiming a session it only half has.
+	if err := store.Load(); err != nil {
+		store.DiscardLoaded()
+
+		log.Errorf("[config] Load credentials failed, starting logged out: %v", err)
+	} else {
+		config.SealPlainSecrets(workDir, store)
+	}
+
+	config.PinSecretModes(workDir)
+
+	return store
 }
 
 // migrateConfig returns the migration error instead of only logging it: the v5->v6 step moves
