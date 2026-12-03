@@ -14,6 +14,8 @@ import (
 	"github.com/futurehomeno/fimpgo"
 	"github.com/futurehomeno/fimpgo/fimptype"
 	"github.com/pkg/errors"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -711,9 +713,9 @@ func TestReloginWhenTheSessionEnded(t *testing.T) {
 // Refreshes come about a day apart, so a lead any shorter than the access token's lifetime would
 // mostly miss the last one before the session ends.
 func TestReloginInsteadOfRefreshInTheSessionsLastDay(t *testing.T) {
-	t.Parallel()
-
-	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(2*time.Minute), time.Now().Add(20*time.Hour)))
+	hook := logtest.NewLocal(log.StandardLogger())
+	endsAt := time.Now().Add(20 * time.Hour)
+	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(2*time.Minute), endsAt))
 	session := newSession()
 
 	httpClient := mockapi.NewHTTPClient(t)
@@ -724,6 +726,7 @@ func TestReloginInsteadOfRefreshInTheSessionsLastDay(t *testing.T) {
 	token, err := authenticator.AccessToken()
 	require.NoError(t, err)
 	assert.Equal(t, session.AccessToken, token)
+	assert.Contains(t, infoMessages(hook), "[auth] Log in again with the stored password: session ends at "+endsAt.Format(time.RFC3339))
 }
 
 // The session still has up to a day left, so a login failing for a reason other than the password
@@ -808,8 +811,7 @@ func TestRejectedPasswordThenFailedRefreshKeepsTheSession(t *testing.T) {
 }
 
 func TestReloginWhenRefreshIsRejected(t *testing.T) {
-	t.Parallel()
-
+	hook := logtest.NewLocal(log.StandardLogger())
 	credentials := newCredentialsStore(t, sessionWithPassword(time.Now().Add(-time.Minute), time.Now().Add(7*24*time.Hour)))
 	session := newSession()
 
@@ -823,6 +825,20 @@ func TestReloginWhenRefreshIsRejected(t *testing.T) {
 	token, err := authenticator.AccessToken()
 	require.NoError(t, err)
 	assert.Equal(t, session.AccessToken, token)
+	assert.Contains(t, infoMessages(hook), "[auth] Log in again with the stored password: refresh rejected")
+}
+
+// infoMessages reads a hook on the global logger, so its tests do not run in parallel: other tests log re-logins too.
+func infoMessages(hook *logtest.Hook) []string {
+	var messages []string
+
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == log.InfoLevel {
+			messages = append(messages, entry.Message)
+		}
+	}
+
+	return messages
 }
 
 // Easee locks the account for about an hour after repeated failed logins, which would then

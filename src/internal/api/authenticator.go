@@ -25,8 +25,8 @@ const (
 	logoutAddress = "pt:j1/mt:cmd/rt:ad/rn:easee/ad:1"
 
 	// Easee ends a session 60 days after the password login and refreshing never moves that, so
-	// this close to the end the stored password starts a new session instead. Longer than the
-	// 24h access token, so the last refresh before the end always falls inside it.
+	// this close to the end the stored password starts a new session instead. It must exceed the
+	// access token's lifetime (60 min in field logs), so the last refresh before the end falls inside it.
 	reloginLead = 25 * time.Hour
 )
 
@@ -322,7 +322,7 @@ func (e *tokenExchanger) ExchangeRefreshToken(refreshToken string) (*auth.OAuth2
 
 	var loginErr error
 	if stored.Password != "" && !session.RefreshTokenExpiresAt.IsZero() && time.Until(session.RefreshTokenExpiresAt) < reloginLead {
-		response, err := e.relogin(stored, "session ends")
+		response, err := e.relogin(stored, "session ends at "+session.RefreshTokenExpiresAt.Local().Format(time.RFC3339))
 		if err == nil || time.Until(session.RefreshTokenExpiresAt) <= 0 {
 			return response, err
 		}
