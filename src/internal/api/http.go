@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/futurehomeno/cliffhanger/auth"
@@ -71,9 +73,12 @@ type HTTPClient interface {
 	Ping(accessToken string) error
 }
 
+var idSegment = regexp.MustCompile(`[^/]*\d[^/]*`)
+
 type httpClient struct {
 	httpClient *http.Client
 	baseURL    string
+	deprecated sync.Map
 }
 
 func NewHTTPClient(http *http.Client, baseURL string) HTTPClient {
@@ -95,7 +100,7 @@ func (c *httpClient) Login(userName, password string) (*model.Credentials, error
 		return nil, errors.Wrap(err, "failed to create login request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, transportError(err)
 	}
@@ -139,7 +144,7 @@ func (c *httpClient) RefreshToken(accessToken, refreshToken string) (*model.Cred
 		return nil, errors.Wrap(err, "failed to create token refresh request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, transportError(err)
 	}
@@ -235,6 +240,21 @@ func (c *httpClient) Ping(accessToken string) error {
 	return c.getResponse(&struct{}{}, c.baseURL+profileURI, accessToken)
 }
 
+func (c *httpClient) do(req *http.Request) (*http.Response, error) {
+	resp, err := c.httpClient.Do(req)
+	if err != nil || resp.Header.Get("Deprecation") == "" && resp.Header.Get("Sunset") == "" {
+		return resp, err
+	}
+
+	endpoint := req.Method + " " + idSegment.ReplaceAllString(req.URL.Path, "{id}")
+	if _, warned := c.deprecated.LoadOrStore(endpoint, true); !warned {
+		log.Warnf("[api] Easee flags %s deprecated: Deprecation=%s Sunset=%s Link=%s", endpoint,
+			resp.Header.Get("Deprecation"), resp.Header.Get("Sunset"), strings.Join(resp.Header.Values("Link"), ", "))
+	}
+
+	return resp, nil
+}
+
 func (c *httpClient) buildURL(path string, args ...any) string {
 	return c.baseURL + fmt.Sprintf(path, args...)
 }
@@ -299,7 +319,7 @@ func (c *httpClient) postCommand(accessToken, url string, body any, message stri
 		return errors.Wrap(err, "failed to create "+message)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return transportError(err)
 	}
@@ -324,7 +344,7 @@ func (c *httpClient) getResponse(state any, url, accessToken string) error {
 		return errors.Wrap(err, "failed to create request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return transportError(err)
 	}

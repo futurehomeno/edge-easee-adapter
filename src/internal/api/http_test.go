@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -217,6 +218,47 @@ func TestClient_LogsAccessTokenLifetime(t *testing.T) {
 			assert.Equal(t, want, entry.Message)
 		})
 	}
+}
+
+func TestClient_LogsDeprecationHeaders(t *testing.T) {
+	hook := logtest.NewLocal(log.StandardLogger())
+	t.Cleanup(hook.Reset)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/config"):
+			w.Header().Set("Deprecation", "@1767225600")
+			w.Header().Set("Sunset", "Fri, 01 Jan 2027 00:00:00 GMT")
+			w.Header().Set("Link", `<https://api.easee.com/api/v2/config>; rel="successor-version"`)
+		case strings.HasSuffix(r.URL.Path, "/settings"):
+			w.Header().Set("Sunset", "Fri, 01 Jan 2027 00:00:00 GMT")
+			w.WriteHeader(http.StatusAccepted)
+		}
+
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+
+	client := api.NewHTTPClient(server.Client(), server.URL)
+
+	_, err := client.ChargerConfig(test.AccessToken, "XX12345")
+	require.NoError(t, err)
+	_, err = client.ChargerConfig(test.AccessToken, "YY67890")
+	require.NoError(t, err)
+	_, err = client.ChargerSiteInfo(test.AccessToken, "XX12345")
+	require.NoError(t, err)
+	require.NoError(t, client.UpdateMaxCurrent(test.AccessToken, "XX12345", 16))
+
+	var got []string
+	for _, entry := range hook.AllEntries() {
+		assert.Equal(t, log.WarnLevel, entry.Level)
+		got = append(got, entry.Message)
+	}
+
+	assert.Equal(t, []string{
+		`[api] Easee flags GET /api/chargers/{id}/config deprecated: Deprecation=@1767225600 Sunset=Fri, 01 Jan 2027 00:00:00 GMT Link=<https://api.easee.com/api/v2/config>; rel="successor-version"`,
+		`[api] Easee flags POST /api/chargers/{id}/settings deprecated: Deprecation= Sunset=Fri, 01 Jan 2027 00:00:00 GMT Link=`,
+	}, got)
 }
 
 //nolint:dupl
