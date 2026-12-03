@@ -14,3 +14,8 @@ measured: how often these paths call it within one minute, and what Easee answer
 ## What would close it
 A count of the calls per path (test or field log), then either a cache of the list for a minute or
 a recorded decision that the bursts stay under the limit.
+
+Closed by `app-login-and-charger-list` (2026-12-03), without a field count: every charger list read (manifest,
+`Configure`, login seeding, boot re-seed) shares one cache that keeps a successful list for 1 minute. A login drops it
+before it seeds, a logout drops it, and a re-seed refused over missing selected chargers drops it so the retry budget
+judges fresh lists. Setup (login, manifest polls, `Configure`) now reads Easee once a minute.
