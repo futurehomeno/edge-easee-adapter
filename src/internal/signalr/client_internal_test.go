@@ -429,6 +429,58 @@ func TestClient_IgnoresStaleConnectingAfterConnected(t *testing.T) {
 	assert.True(t, c.Connected())
 }
 
+// overlapClient answers every call after 100 ms and records the most calls in flight at once.
+type overlapClient struct {
+	signalr.Client
+
+	mu       sync.Mutex
+	inFlight int
+	peak     int
+}
+
+func (f *overlapClient) Invoke(string, ...any) <-chan signalr.InvokeResult {
+	f.mu.Lock()
+	f.inFlight++
+	f.peak = max(f.peak, f.inFlight)
+	f.mu.Unlock()
+
+	results := make(chan signalr.InvokeResult, 1)
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+
+		f.mu.Lock()
+		f.inFlight--
+		f.mu.Unlock()
+
+		results <- signalr.InvokeResult{}
+	}()
+
+	return results
+}
+
+// philippseith/signalr v0.11.0 can give two concurrent invocations the same ID, and the second completion for it
+// closes the connection (issue 16).
+func TestClient_InvokesOneAtATime(t *testing.T) {
+	c := newTestClient(t, time.Minute, nil)
+	require.NoError(t, c.cfg.SetSignalRInvokeTimeout(300*time.Millisecond))
+
+	conn := &overlapClient{}
+	c.connection, c.running = conn, true
+
+	var wg sync.WaitGroup
+
+	for i := range 4 {
+		wg.Go(func() {
+			assert.NoError(t, c.SubscribeCharger(fmt.Sprintf("EH%d", i)), "the timeout must count from the call's turn")
+		})
+	}
+
+	wg.Wait()
+
+	assert.Equal(t, 1, conn.peak, "hub calls overlapped")
+}
+
 func waitForClientState(t *testing.T, states <-chan model.ClientState) model.ClientState {
 	t.Helper()
 
