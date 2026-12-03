@@ -462,6 +462,7 @@ func (f *overlapClient) Invoke(string, ...any) <-chan signalr.InvokeResult {
 // closes the connection (issue 16).
 func TestClient_InvokesOneAtATime(t *testing.T) {
 	c := newTestClient(t, time.Minute, nil)
+	// Four 150 ms calls outlast one timeout, so a timeout counted from the call, not from its turn, fails the last.
 	require.NoError(t, c.cfg.SetSignalRInvokeTimeout(500*time.Millisecond))
 
 	conn := &overlapClient{}
