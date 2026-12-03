@@ -27,8 +27,6 @@ so the file says so; if a crash loop shall stop, raise `StartLimitIntervalSec` a
 120 as in the energy guard). Then add the limit to the "Service Unit" requirement.
 
 ## Outcome (2026-12-03)
-Decided by the user: the adapter never gives up. Closed by change `config-and-packaging-cleanup`: both `StartLimit*`
-lines are removed and the `packaging` "Service Unit" requirement says the unit never gives up. Without them systemd
-applies its default limit (`DefaultStartLimitIntervalSec=10s`, `DefaultStartLimitBurst=5`), which a restart every
-10 seconds cannot reach either; a hub whose `system.conf` raised that interval would bring a limit back, which
-`StartLimitIntervalSec=0` in the unit would rule out.
+Decided by the user: the adapter never gives up. Closed by change `config-and-packaging-cleanup`: the two
+`StartLimit*` lines are replaced by `StartLimitIntervalSec=0`, which turns the limit off even on a hub whose
+`system.conf` changes systemd's defaults, and the `packaging` "Service Unit" requirement says the unit never gives up.

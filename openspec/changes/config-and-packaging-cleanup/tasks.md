@@ -6,7 +6,8 @@
 - [x] 1.4 `TestUninstall_resetAndReMigrate`: the reset restores `auth_backoff` instead of blanking it
 
 ## 2. Unit start limit (issue 50)
-- [x] 2.1 No test reads the unit file; remove `StartLimitIntervalSec` and `StartLimitBurst`
+- [x] 2.1 No test reads the unit file; replace `StartLimitIntervalSec=10` and `StartLimitBurst=5` with
+  `StartLimitIntervalSec=0`
 
 ## 3. Secrets load error (issue 57)
 - [x] 3.1 Test: an unreadable secrets file logs the load error and not the token, and starts logged out

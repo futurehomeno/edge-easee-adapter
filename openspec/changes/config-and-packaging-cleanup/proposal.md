@@ -18,7 +18,8 @@
   twelfth, not after the first and the second.
 - The packaged config ships `auth_backoff` (1m / 5m / 10m, counts 4 / 8) and no `authenticatorBackoff`; the
   migration 2→3 finds no legacy object and keeps the shipped values. An uninstall reset restores them.
-- The unit drops `StartLimitIntervalSec` and `StartLimitBurst`: it never gives up, as it already behaved.
+- The unit sets `StartLimitIntervalSec=0` in place of the two start-limit lines: it never gives up, as it already
+  behaved, now also on a hub whose `system.conf` changes systemd's defaults.
 - The configuration spec states which settings take effect at the next start.
 - The unreadable-secrets log line carries the load error; the outdated comment goes.
 - The phase-mode spec states what a set whose target is already in effect records.

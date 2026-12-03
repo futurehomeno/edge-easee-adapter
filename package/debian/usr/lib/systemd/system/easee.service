@@ -1,4 +1,5 @@
 [Unit]
+StartLimitIntervalSec=0
 Description=Futurehome Easee EV charger adapter.
 # Only postinst creates data/, after migrating v2 state: started without it, the service
 # would create data/ from defaults and the migration would never run.

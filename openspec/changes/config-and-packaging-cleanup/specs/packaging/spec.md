@@ -5,8 +5,7 @@ The systemd unit SHALL run `/usr/bin/easee -c /var/lib/futurehome/easee` as user
 with `/var/lib/futurehome/easee` as the working directory, SHALL restart it 10 seconds after any exit
 (`Restart=always`, `RestartSec=10`), SHALL send its standard output and error to the journal, because the file log
 opens only after the configuration has loaded, and SHALL be wanted by `multi-user.target`. The unit SHALL never give
-up restarting: it sets no `StartLimitIntervalSec` or `StartLimitBurst` of its own, and systemd's default limit of 5
-starts in 10 seconds cannot be reached with a start at most every 10 seconds.
+up restarting: it sets `StartLimitIntervalSec=0`, which turns the start limit off whatever systemd's defaults are.
 
 #### Scenario: the adapter exits
 - **WHEN** the adapter process exits, for example after a fatal configuration error or an MQTT error it cannot
