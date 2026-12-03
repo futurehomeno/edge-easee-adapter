@@ -29,7 +29,7 @@ the status code. A read whose body does not decode SHALL fail.
 
 #### Scenario: ping
 - **WHEN** Easee is pinged
-- **THEN** `GET /api/accounts/profile` is sent with the bearer token and the ping succeeds only when it is answered 200 with a JSON object
+- **THEN** `GET /api/accounts/profile` is sent with the bearer token and the ping succeeds only when it is answered 200 with a body that decodes
 
 #### Scenario: ping refused
 - **WHEN** the ping is answered 401 or 403

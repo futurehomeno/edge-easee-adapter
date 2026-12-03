@@ -811,6 +811,17 @@ func TestClient_Ping(t *testing.T) {
 			wantCode: fimptype.ErrorCodeUnauthorized,
 		},
 		{
+			name:        "body does not decode",
+			accessToken: test.AccessToken,
+			serverHandler: newTestHandler(t, call{
+				requestMethod: http.MethodGet,
+				requestPath:   "/api/accounts/profile",
+				responseCode:  http.StatusOK,
+				responseBody:  `<html>`,
+			}),
+			wantErr: true,
+		},
+		{
 			name:             "http client error",
 			accessToken:      test.AccessToken,
 			forceServerError: true,
