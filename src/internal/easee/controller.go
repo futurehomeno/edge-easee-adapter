@@ -938,13 +938,16 @@ func (c *controller) setOfferedCurrent(current int, force bool) (int, bool, erro
 
 	if !force && !c.pendingDiffers(current) {
 		lastValue, lastSet := c.cache.RequestedOfferedCurrent()
+		skip := current == lastValue
 
 		// Past the window the echo decides: Easee clears the dynamic current when the charger reboots or is unplugged.
-		if current == lastValue && clock.Since(lastSet) >= c.cfgService.OfferedCurrentWaitTime() {
-			lastValue, _ = c.cache.OfferedCurrent()
+		// A reboot during a stream outage shows only in the replay after the reconnect, so until then it is rewritten.
+		if skip && clock.Since(lastSet) >= c.cfgService.OfferedCurrentWaitTime() {
+			echo, _ := c.cache.OfferedCurrent()
+			skip = echo == current && c.checkConnection() == nil
 		}
 
-		if current == lastValue {
+		if skip {
 			return current, true, nil
 		}
 	}

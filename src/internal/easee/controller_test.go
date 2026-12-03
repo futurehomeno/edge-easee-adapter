@@ -676,11 +676,16 @@ func TestController_SetChargepointOfferedCurrent_RepeatWaitsForADifferentEcho(t 
 	t.Parallel()
 
 	for _, tt := range []struct {
-		echo  int
-		sends int
-	}{{echo: 16, sends: 0}, {echo: 10, sends: 1}} {
-		t.Run(strconv.Itoa(tt.echo), func(t *testing.T) {
+		echo         int
+		disconnected bool
+		sends        int
+	}{{echo: 16, sends: 0}, {echo: 10, sends: 1}, {echo: 16, disconnected: true, sends: 1}} {
+		t.Run(strconv.Itoa(tt.echo)+"/disconnected="+strconv.FormatBool(tt.disconnected), func(t *testing.T) {
 			t.Parallel()
+
+			// A reboot during a stream outage shows only in the replay after the reconnect.
+			managerMock := mockedsignalr.NewManager(t)
+			managerMock.On("Connected", "test-charger").Return(!tt.disconnected, signalr.DisconnectionReason("")).Maybe()
 
 			cacheMock := mockedcache.NewCache(t)
 			cacheMock.On("MaxCurrent").Return(32, time.Time{})
@@ -692,7 +697,7 @@ func TestController_SetChargepointOfferedCurrent_RepeatWaitsForADifferentEcho(t 
 			clientMock := mockapi.NewClient(t)
 			clientMock.On("UpdateDynamicCurrent", "test-charger", float64(16)).Return(nil).Maybe()
 
-			ctrl := newTestController(t, nil, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), nil)
+			ctrl := newTestController(t, managerMock, cacheMock, clientMock, mockeddb.NewChargingSessionStorage(t), nil)
 
 			require.NoError(t, ctrl.SetChargepointOfferedCurrent(16))
 			clientMock.AssertNumberOfCalls(t, "UpdateDynamicCurrent", tt.sends)

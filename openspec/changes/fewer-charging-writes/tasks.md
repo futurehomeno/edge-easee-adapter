@@ -2,6 +2,8 @@
 - [x] 1.1 Test: a repeat 60 s after the last request is skipped while the charger reports it, and
       written when the charger reports another value
 - [x] 1.2 `setOfferedCurrent` compares against the reported dynamic current past the wait window
+- [x] 1.3 Test: a repeat past the window is written while the charger is not connected, the echo may
+      be stale; the echo is trusted only while it is connected (PR 254 review, round 4)
 
 ## 2. Repeated sub-minimum values (issue 32)
 - [x] 2.1 Test: a second sub-minimum value while the charger does not report charging sends no pause

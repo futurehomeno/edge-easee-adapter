@@ -9,8 +9,9 @@ balancing tick. A `cmd.current_session.set_current` that is not clamped SHALL re
 next clamp is logged; a start or a phase-mode restart SHALL clamp without logging and SHALL NOT
 reset it. Unless forced, a value equal to the last requested value SHALL be skipped within
 `offered_current_wait_time` of that request, and after it for as long as the charger reports that
-value as its dynamic current (observation 48); once the charger reports a different one, the value
-SHALL be written again (the operator, 2026-12-03, issue 3). A session end clears the requested
+value as its dynamic current (observation 48) and is connected; once the charger reports a different
+one, or while it is not connected, the value SHALL be written again (the operator, 2026-12-03,
+issue 3). A session end clears the requested
 value, so the first value of a new session is always written. Easee's API reference
 (`openspec/docs/easee-cloud-api.json`) says the charger-settings write the adapter uses "will only
 forward commands to device if new value != old value" and is "rate limited at max 20 requests per
@@ -56,6 +57,12 @@ applied value.
 - **WHEN** the same current is requested again 60 s after the last request and the charger reports
   a different dynamic current, after a reboot for example
 - **THEN** the value is written again
+
+#### Scenario: repeated value while the stream is down
+- **WHEN** the same current is requested again 60 s after the last request, the cached dynamic
+  current still equals it, and the charger is not connected
+- **THEN** the value is written again: a reboot during the outage shows only in the replay after the
+  reconnect
 
 #### Scenario: rate limit hit
 - **WHEN** a different current is requested within `offered_current_wait_time` of the last send

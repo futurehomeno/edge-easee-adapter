@@ -8,6 +8,8 @@ decides, as before: the echo may not have landed yet. After it, the charger's dy
 (observation 48) decides. What resets the dedup:
 
 - a reboot or an unplug: Easee clears the dynamic limit and the charger reports another value;
+- a stream outage: a reboot during it reaches the cache only with the replay after the reconnect,
+  so while the charger is not connected the value is rewritten once per window, as before;
 - a session end: the handler clears the requested value to 0, so the next session's first value
   differs and is written;
 - a pause: Easee sets the dynamic current to 0 on a stop, and the adapter's own resume and every
