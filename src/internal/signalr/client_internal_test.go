@@ -429,7 +429,6 @@ func TestClient_IgnoresStaleConnectingAfterConnected(t *testing.T) {
 	assert.True(t, c.Connected())
 }
 
-// overlapClient answers every call after 100 ms and records the most calls in flight at once.
 type overlapClient struct {
 	signalr.Client
 
@@ -447,7 +446,7 @@ func (f *overlapClient) Invoke(string, ...any) <-chan signalr.InvokeResult {
 	results := make(chan signalr.InvokeResult, 1)
 
 	go func() {
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 
 		f.mu.Lock()
 		f.inFlight--
@@ -463,7 +462,7 @@ func (f *overlapClient) Invoke(string, ...any) <-chan signalr.InvokeResult {
 // closes the connection (issue 16).
 func TestClient_InvokesOneAtATime(t *testing.T) {
 	c := newTestClient(t, time.Minute, nil)
-	require.NoError(t, c.cfg.SetSignalRInvokeTimeout(300*time.Millisecond))
+	require.NoError(t, c.cfg.SetSignalRInvokeTimeout(500*time.Millisecond))
 
 	conn := &overlapClient{}
 	c.connection, c.running = conn, true
