@@ -882,6 +882,10 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 	if current < c.cfgService.MinChargingCurrent() {
 		// Owned before the send: a value arriving during it must resume.
 		owned := c.offeredPause.Swap(true)
+		if owned && cache.ReportedState(c.cache) != chargepoint.StateCharging {
+			return nil
+		}
+
 		if _, err := c.dispatch(chargerCommand{stop: true}); err != nil {
 			c.offeredPause.Store(owned && c.sessionEnds.Load() == ends)
 
@@ -925,7 +929,12 @@ func (c *controller) setOfferedCurrent(current int, force bool) (int, bool, erro
 	if !force && !c.pendingDiffers(current) {
 		lastValue, lastSet := c.cache.RequestedOfferedCurrent()
 
-		if clock.Since(lastSet) < c.cfgService.OfferedCurrentWaitTime() && current == lastValue {
+		// Past the window the echo decides: Easee clears the dynamic current when the charger reboots or is unplugged.
+		if current == lastValue && clock.Since(lastSet) >= c.cfgService.OfferedCurrentWaitTime() {
+			lastValue, _ = c.cache.OfferedCurrent()
+		}
+
+		if current == lastValue {
 			return current, true, nil
 		}
 	}
@@ -964,6 +973,9 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 	switch {
 	case slowSince.IsZero() && (c.offeredPause.Load() || startCurrent > 0 && startCurrent < c.cfgService.MinChargingCurrent()):
 		startCurrent = max(c.cfgService.InitialChargingCurrent(), c.cfgService.MinChargingCurrent())
+	case startCurrent > 0 && startCurrent < c.cfgService.MinChargingCurrent():
+		// A slow session: exempt from the initial current only (issue 53).
+		startCurrent = c.cfgService.MinChargingCurrent()
 	case startCurrent <= 0:
 		// A cached offered current of 0 means "unknown" - either no load balancer ever set one, or
 		// the session-finished observation cleared it - so the charger starts at the user's max.
@@ -1010,6 +1022,8 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 	if err != nil {
 		return errors.Join(err, c.sessionStorage.SetUserStop(c.chargerID, stoppedAt))
 	}
+
+	c.offeredPause.Store(false)
 
 	c.pace.Lock()
 	if c.sessionEnds.Load() == ends {

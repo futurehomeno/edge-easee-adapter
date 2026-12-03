@@ -1,0 +1,19 @@
+## 1. Unchanged offered current (issue 3)
+- [x] 1.1 Test: a repeat 60 s after the last request is skipped while the charger reports it, and
+      written when the charger reports another value
+- [x] 1.2 `setOfferedCurrent` compares against the reported dynamic current past the wait window
+
+## 2. Repeated sub-minimum values (issue 32)
+- [x] 2.1 Test: a second sub-minimum value while the charger does not report charging sends no pause
+      and no re-sync; while it reports charging, the pause is sent again
+- [x] 2.2 Test: a sub-minimum value after a start pauses again before the charger reports charging
+- [x] 2.3 The sub-minimum path returns early on an owned pause and a charger not charging; a start
+      clears the pause memory
+
+## 3. Slow session floor (issue 53)
+- [x] 3.1 Test: a slow session resumed without a mode with 3 A kept starts at the minimum; a slow
+      start with no slow current configured and 3 A cached too
+- [x] 3.2 `StartChargepointCharging` raises a slow session's current below the minimum to it
+
+## 4. Records
+- [x] 4.1 Issues 3, 32 and 53 archived; issue 67 for a configured slow current below the minimum

@@ -9,3 +9,6 @@ under the work directory) is the first thing to check.
 Reproduce: not reproduced; run `make test` in two worktrees at once.
 
 Closes when the cause is found, or when it has not come back in CI and locally by the next release.
+
+Seen again 2026-12-03 (`fewer-charging-writes`, `go test ./cmd/...`): failed after 0.89 s while another worktree ran
+`make test` of this adapter; the next four runs passed. The failing log was not kept.
