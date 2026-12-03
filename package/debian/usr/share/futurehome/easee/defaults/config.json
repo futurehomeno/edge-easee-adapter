@@ -32,7 +32,7 @@
     "repeatedFailureCount": 3,
     "invokeTimeout": "10s"
   },
-  "authenticatorBackoff": {
+  "auth_backoff": {
     "initialBackoff": "1m",
     "repeatedBackoff": "5m",
     "finalBackoff": "10m",

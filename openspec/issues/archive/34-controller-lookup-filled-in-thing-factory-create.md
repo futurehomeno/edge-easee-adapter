@@ -12,3 +12,7 @@ Not reachable today: the adapter calls `SyncThings` only, never `RebuildChangedT
 
 Closes when the adapter starts calling `RebuildChangedThings`: the lookup must then be filled from the connector's
 `Connect` (and emptied in `Disconnect`), or cliffhanger accepts values under 6 A and the divert goes away.
+
+## Outcome (2026-12-03)
+Accepted by the user: not reachable while the adapter calls only `SyncThings`. Reopen with the change that starts
+calling `RebuildChangedThings`.

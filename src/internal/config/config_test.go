@@ -3,10 +3,12 @@ package config_test
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/futurehomeno/cliffhanger/backoff"
 	"github.com/futurehomeno/cliffhanger/selection"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,6 +79,44 @@ func TestService_OfferedCurrentWaitTime_MatchesPackagedDefault(t *testing.T) {
 			st.On("Model").Return(cfg)
 
 			assert.Equal(t, 30*time.Second, config.NewService(st).OfferedCurrentWaitTime())
+		})
+	}
+}
+
+func TestService_BackoffFailureCounts_MatchPackagedDefault(t *testing.T) {
+	body, err := os.ReadFile("../../../package/debian/usr/share/futurehome/easee/defaults/config.json")
+	require.NoError(t, err)
+
+	packaged := &config.Config{}
+	require.NoError(t, json.Unmarshal(body, packaged))
+
+	a := packaged.AuthBackoff
+	assert.Equal(t, []any{"1m", "5m", "10m", uint32(4), uint32(8)},
+		[]any{a.InitialBackoff, a.RepeatedBackoff, a.FinalBackoff, a.InitialFailureCount, a.RepeatedFailureCount})
+	assert.Nil(t, packaged.LegacyAuthenticatorBackoff)
+
+	auth := slices.Concat(slices.Repeat([]time.Duration{time.Minute}, 4), slices.Repeat([]time.Duration{5 * time.Minute}, 8),
+		[]time.Duration{10 * time.Minute})
+
+	tests := map[string]struct {
+		cfg     *config.Config
+		backoff func(*config.Service) backoff.Stateful
+		want    []time.Duration
+	}{
+		"packaged auth": {packaged, (*config.Service).AuthenticatorBackoffStateful, auth},
+		"unset auth":    {&config.Config{}, (*config.Service).AuthenticatorBackoffStateful, auth},
+		"unset signalR": {&config.Config{}, (*config.Service).SignalRBackoffStateful, []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			st := &mockedstorage.Storage[*config.Config]{}
+			st.On("Model").Return(tt.cfg)
+
+			b := tt.backoff(config.NewService(st))
+			for i, w := range tt.want {
+				assert.Equal(t, w, b.Next(), "failure %d", i+1)
+			}
 		})
 	}
 }
