@@ -41,16 +41,20 @@ pause, and SHALL NOT raise it to `initial_charging_current` (the operator, 2026-
 current is for session start, not resume"), so a load balancer's resume does not start above the
 current it had balanced the charger to. This reverses the decision of 2026-11-23 that every start
 that is not slow starts at the initial charging current (issue 42). The charger's max current SHALL
-cap the starting current, 32A when it is not known. A start SHALL NOT otherwise check `min_charging_current`.
+cap the starting current, 32A when it is not known.
 
 A start without a mode SHALL keep the mode of the session it resumes: after a slow start it is not
 raised, until a start with a mode arrives or the session ends and the cached requested offered
 current is cleared. This memory is not kept across an adapter restart.
+A start in a slow session, in mode `slow` or without a mode keeping a slow session, SHALL be raised
+to `min_charging_current` when the current chosen above is below it, a value kept under a user stop
+for example, and never to `initial_charging_current` (issue 53): below the minimum the adapter
+pauses, so it does not start there either.
 Slow mode SHALL be exempt from the initial charging current and SHALL instead use
-`slowChargingCurrentInAmperes` when that is greater than zero, rounded to the nearest ampere. A
-resulting current of zero SHALL fail with `invalid start current`. A start Easee accepts SHALL succeed
-even when the charger does not echo it back within the current wait duration; the miss SHALL be
-logged at info. A paused charger can take well over that wait to act on the resume, and waiting
+`slowChargingCurrentInAmperes` when that is greater than zero, rounded to the nearest ampere and
+not raised to the minimum. A resulting current of zero SHALL fail with `invalid start current`. A
+start Easee accepts SHALL succeed even when the charger does not echo it back within the current wait
+duration; the miss SHALL be logged at info. A paused charger can take well over that wait to act on the resume, and waiting
 longer would hold the chargepoint service lock that a stop or a lower current needs. The state report
 shows whether the charger resumed.
 
@@ -124,6 +128,12 @@ shows whether the charger resumed.
   start without a mode arrives
 - **THEN** the charger is started at 6A
 
+#### Scenario: start without a mode in a slow session that kept a sub-minimum value
+- **WHEN** the session was started in mode `slow`, the user stopped it, a `set_current` of 3A was
+  kept and a start without a mode arrives, with a minimum of 6A and an initial charging current of
+  16A
+- **THEN** the charger is started at 6A
+
 #### Scenario: start without a mode after the slow session ended
 - **WHEN** the slow session ended, a new session that has not charged was started without a mode,
   the cached requested offered current is 7A and a start without a mode arrives
@@ -140,7 +150,8 @@ shows whether the charger resumed.
 
 #### Scenario: slow start with no slow current configured
 - **WHEN** the mode is `slow` and `slowChargingCurrentInAmperes` is 0
-- **THEN** the cached requested offered current is used unchanged
+- **THEN** the cached requested offered current is used unchanged when it is at or above the
+  minimum; a cached 3A starts at 6A, the minimum
 
 #### Scenario: nothing to start from
 - **WHEN** both the cached requested offered current and the cached max current are zero
@@ -183,18 +194,32 @@ current is cached, logging the clamp when the requested value or the limit diffe
 charger's previous clamp, and not on a repeat: Energy Guard resends its target current on every
 balancing tick. A `cmd.current_session.set_current` that is not clamped SHALL reset this, so the
 next clamp is logged; a start or a phase-mode restart SHALL clamp without logging and SHALL NOT
-reset it. Unless forced, a value equal to the last requested value within
-`offered_current_wait_time` SHALL be skipped. When the write goes out immediately, the requested
-value SHALL be cached with the current hub time and the adapter SHALL wait up to
-`current_wait_duration` (default 3s) for the charger to echo it back over SignalR; a deferred write
-does both when it is sent. The wait SHALL resolve on either the value delivered by the notification
-or the value the cache holds when it wakes: notifications are dropped on a full listener buffer, so
-neither source alone sees every echo - a confirmation immediately superseded by a further
-observation is gone from the cache, while a delivered value can itself be the stale one.
+reset it. Unless forced, a value equal to the last requested value SHALL be skipped within
+`offered_current_wait_time` of that request, and after it for as long as the charger reports that
+value as its dynamic current (observation 48) and is connected; once the charger reports a different
+one, or while it is not connected, the value SHALL be written again (the operator, 2026-12-03,
+issue 3). A session end clears the requested
+value, so the first value of a new session is always written. Easee's API reference
+(`openspec/docs/easee-cloud-api.json`) says the dynamic charger current limit "is always cleared when
+the charger reboots or the charging cable is disconnected" (`set_dynamic_charger_current`): rewriting
+an unchanged value gains nothing, unless the charger dropped it, which its echo shows. When the write goes
+out immediately, the requested value SHALL be cached with the current hub time and the adapter SHALL
+wait up to `current_wait_duration` (default 3s) for the charger to echo it back over SignalR; a
+deferred write does both when it is sent. The wait SHALL resolve on either the value delivered by
+the notification or the value the cache holds when it wakes: notifications are dropped on a full
+listener buffer, so neither source alone sees every echo - a confirmation immediately superseded by
+a further observation is gone from the cache, while a delivered value can itself be the stale one.
+An immediate write not echoed within `current_wait_duration` SHALL still succeed and SHALL be logged
+at info level with the charger ID: the echo often lands later, and the state report shows the
+applied value.
 
 #### Scenario: the echo is immediately superseded
 - **WHEN** the awaited current is observed and then at once replaced by a different value
 - **THEN** the wait still succeeds, on the delivered notification
+
+#### Scenario: immediate write not echoed
+- **WHEN** a current written at once is not echoed within `current_wait_duration`
+- **THEN** the command succeeds and an info line naming the charger and the current is logged
 
 #### Scenario: value above the max
 - **WHEN** 40A is requested and the cached max current is 32A
@@ -207,6 +232,22 @@ observation is gone from the cache, while a delivered value can itself be the st
 #### Scenario: repeated value inside the wait window
 - **WHEN** the same current is requested again within `offered_current_wait_time`
 - **THEN** no HTTP call is made and the command succeeds
+
+#### Scenario: repeated value the charger still reports
+- **WHEN** the same current is requested again 60 s after the last request and the charger reports
+  it as its dynamic current
+- **THEN** no HTTP call is made and the command succeeds
+
+#### Scenario: repeated value the charger no longer reports
+- **WHEN** the same current is requested again 60 s after the last request and the charger reports
+  a different dynamic current, after a reboot for example
+- **THEN** the value is written again
+
+#### Scenario: repeated value while the stream is down
+- **WHEN** the same current is requested again 60 s after the last request, the cached dynamic
+  current still equals it, and the charger is not connected
+- **THEN** the value is written again: a reboot during the outage shows only in the replay after the
+  reconnect
 
 #### Scenario: rate limit hit
 - **WHEN** a different current is requested within `offered_current_wait_time` of the last send
@@ -232,12 +273,17 @@ observation is gone from the cache, while a delivered value can itself be the st
 ### Requirement: Max Current
 `cmd.max_current.set` SHALL write the charger's max current and then wait up to
 `current_wait_duration` for the charger to echo the new value over SignalR, so the forced report that
-cliffhanger publishes afterwards carries the applied value.
+cliffhanger publishes afterwards carries the applied value. A write not echoed in that time SHALL
+still succeed and SHALL be logged as a warning with the charger ID.
 
 #### Scenario: max current set
 - **WHEN** a new max current is written successfully
 - **THEN** the adapter waits up to `current_wait_duration` for the echoing observation and then
   returns successfully, whether or not the echo arrived
+
+#### Scenario: max current not echoed
+- **WHEN** a new max current is written successfully but not echoed within `current_wait_duration`
+- **THEN** the command succeeds and a warning naming the charger and the current is logged
 
 #### Scenario: write fails
 - **WHEN** the Easee call fails
@@ -545,23 +591,62 @@ like `cmd.charge.stop`, and the adapter SHALL remember that pause as its own. Th
 above the minimum SHALL be written as the dynamic current with the recent-value dedup bypassed, which
 resumes the charger, and SHALL clear that memory. A `cmd.charge.stop` SHALL
 clear it too: under a user stop no value resumes the charger (A User Stop Holds Until A Start).
+A `cmd.charge.start` that Easee accepts, or that is stored in the channel, SHALL clear it too; a
+failed start keeps it.
 Not met yet: two sub-minimum values handled at the same moment can leave the pause unremembered
 when the first one's pause command fails (issue 40, open).
 
-The framework rejects a current under 6 A before the controller runs, so a value from 0 to 5 A SHALL
-be handed to the controller in routing before the framework's handler: on success the message
-interface SHALL be renamed with a `.paused` suffix so the framework's handler skips it, and the
-adapter SHALL send the current-session report itself. A value from 6 A up to the minimum reaches the
-controller through the framework and pauses there. A max current is still checked against 6 A.
+While the adapter remembers its own pause, a further sub-minimum value SHALL send nothing, neither a
+pause nor a re-sync, unless the charger's cached reported state is charging (a power reading not
+older than the state counts) or a command waits in the channel: then the pause SHALL be sent again,
+since something else resumed the charger (issue 32), or displaces the waiting command, a phase
+bounce's resume among them. The cached state SHALL be read even while the stream is down, so a lost
+stream does not skip a pause that is needed. A pause waiting in the channel that Easee then refuses
+SHALL clear that memory, so the next sub-minimum value sends the pause again, unless a newer command
+waits in the channel or was sent since.
+
+Every value, 0 A included, SHALL reach the controller through the framework's chargepoint handler,
+which sends the current-session report on success and answers a failure with one error report. The
+controller SHALL be called once per command. The framework checks a max current against 6 A.
 
 #### Scenario: an energy manager sets 0 A
 - **WHEN** `cmd.current_session.set_current` arrives with a value of 0
 - **THEN** the pause-charging command is sent and no dynamic current is written
-- **AND** the message interface is renamed with a `.paused` suffix and a current-session report is sent
+- **AND** exactly one current-session report is sent
 
 #### Scenario: a current below a raised minimum
 - **WHEN** `min_charging_current` is 10 and `cmd.current_session.set_current` arrives with 8
 - **THEN** the charger is paused and no dynamic current is written
+
+#### Scenario: a repeated sub-minimum value while paused
+- **WHEN** the adapter paused the charger for a sub-minimum value, the charger does not report
+  charging, and another sub-minimum value arrives
+- **THEN** nothing is sent and no re-sync is scheduled
+
+#### Scenario: a repeated sub-minimum value while the charger charges
+- **WHEN** the adapter paused the charger, the charger reports charging (resumed from the Easee app,
+  for example), and another sub-minimum value arrives
+- **THEN** the pause-charging command is sent again
+
+#### Scenario: a repeated sub-minimum value after a refused deferred pause
+- **WHEN** a sub-minimum value's pause waited in the channel, Easee refused it, the charger does not
+  report charging, and another sub-minimum value arrives
+- **THEN** the pause-charging command is sent again
+
+#### Scenario: a refused pause while a newer pause waits
+- **WHEN** a deferred pause is refused while a newer sub-minimum value's pause waits in the channel,
+  the newer pause succeeds, and a valid value equal to the last one written arrives
+- **THEN** the dynamic current is written anyway, resuming the charger
+
+#### Scenario: a repeated sub-minimum value while a bounce's resume waits
+- **WHEN** the adapter paused the charger, a phase bounce paused it again and its resume waits in the
+  channel, the charger does not report charging, and another sub-minimum value arrives
+- **THEN** the pause displaces the resume and the resume is never sent
+
+#### Scenario: a sub-minimum value after a start
+- **WHEN** the adapter paused the charger, `cmd.charge.start` resumed it, and a sub-minimum value
+  arrives before the charger reports charging
+- **THEN** the pause-charging command is sent
 
 #### Scenario: the next valid value resumes the adapter's pause
 - **WHEN** the adapter paused the charger for a sub-minimum value and a value at or above the minimum
@@ -584,19 +669,19 @@ controller through the framework and pauses there. A max current is still checke
 
 #### Scenario: a current under 6 A at a lowered minimum
 - **WHEN** `min_charging_current` is 1 and `cmd.current_session.set_current` arrives with 3
-- **THEN** 3 A is written as the dynamic current and the message interface is renamed with a `.paused` suffix
+- **THEN** 3 A is written as the dynamic current and a current-session report is sent
 
 #### Scenario: the pause fails
-- **WHEN** handing a value under 6 A to the controller returns an error
-- **THEN** the message is left unrenamed and the framework handles it normally
+- **WHEN** the pause for 3 A is refused by Easee
+- **THEN** the pause-charging command is sent once and the caller is answered with one error report
 
 #### Scenario: the pause is sent but the session report fails
 - **WHEN** the pause for 0 A succeeds and the current-session report cannot be sent
-- **THEN** the caller is answered with an error report
+- **THEN** the framework answers the caller with an error report
 
 #### Scenario: a negative value
 - **WHEN** the value is below zero
-- **THEN** the message is left untouched
+- **THEN** the framework answers with an error report and the controller is not called
 
 ### Requirement: A User Stop Holds Until A Start
 `cmd.charge.stop` SHALL mark the charger user-stopped, with the hub time of the stop, in the
@@ -758,4 +843,108 @@ the status code. A read whose body does not decode SHALL fail.
 #### Scenario: read answered with an error
 - **WHEN** `GET /api/chargers/XX12345/config` is answered with 500
 - **THEN** the body is logged and an error naming status code 500 is returned
+
+### Requirement: Easee Deprecation Warning
+When an answer of the Easee REST API, whatever its status, carries a `Deprecation` or a `Sunset`
+header, the HTTP client SHALL log a warning naming the method, the path with every segment that
+holds a digit (a charger ID) replaced by `{id}`, and the values of the `Deprecation`, `Sunset` and
+`Link` headers. It SHALL log it once per method and path for the life of the process.
+
+#### Scenario: endpoint flagged deprecated
+- **WHEN** `GET /api/chargers/XX12345/config` is answered with `Deprecation`, `Sunset` and `Link` headers
+- **THEN** one warning naming `GET /api/chargers/{id}/config` and the three values is logged
+
+#### Scenario: same endpoint for another charger
+- **WHEN** `GET /api/chargers/YY67890/config` is answered with the same headers afterwards
+- **THEN** no new warning is logged
+
+#### Scenario: only a Sunset header
+- **WHEN** `POST /api/chargers/XX12345/settings` is answered with a `Sunset` header only
+- **THEN** one warning naming `POST /api/chargers/{id}/settings` and the `Sunset` value is logged
+
+#### Scenario: redirected answer
+- **WHEN** `GET /api/accounts/profile` is redirected to `GET /api/accounts/me`, which answers with a `Deprecation` header
+- **THEN** one warning naming `GET /api/accounts/me`, the path that answered, is logged
+
+#### Scenario: no deprecation header
+- **WHEN** an answer carries neither `Deprecation` nor `Sunset`
+- **THEN** nothing is logged
+
+### Requirement: A Refused Deferred Write Answers Its Command
+A start, stop or offered current command whose write the per-charger command channel deferred
+is answered as accepted when it is stored. When Easee later refuses that write, the adapter
+SHALL publish one `evt.error.report` for that command: its `corid` SHALL be the command's `uid`, its
+value the failure's error code, and it SHALL be sent to the command's `resp_to` topic when set,
+otherwise to the command's service on `mt:evt`. When `resp_to` is set but is not a valid topic, no
+report SHALL be sent and the failure SHALL be logged instead. Its `msg` SHALL NOT name the charger serial. The
+failure SHALL be logged once, by that report. A write displaced from the channel by a newer command
+is not reported. The deferred pause or resume of a phase-mode bounce answers no command, as its pause
+failing at once does not: the phase-lock re-send bounces while another command may be bound, so it
+is logged.
+
+#### Scenario: a deferred offered current is refused
+- **WHEN** `cmd.current_session.set_current` with 12 is deferred and Easee answers the deferred write with 400
+- **THEN** an `evt.error.report` with value `device_refused` and the command's `uid` as `corid` is published
+
+#### Scenario: a deferred write fails without a code
+- **WHEN** a deferred write fails because no access token can be had
+- **THEN** the `evt.error.report` carries `internal` and its `msg` does not name the charger serial
+
+#### Scenario: a deferred write whose command carries an invalid resp_to
+- **WHEN** a deferred write fails and its command's `resp_to` is `pt:j1/not-a-topic`
+- **THEN** no `evt.error.report` is published and the adapter keeps running
+
+#### Scenario: a bounce's deferred resume is refused
+- **WHEN** a phase-mode bounce's deferred resume is refused by Easee while `cmd.current_session.set_current` is bound
+- **THEN** no `evt.error.report` is published and the failure is logged
+
+#### Scenario: a displaced write
+- **WHEN** a deferred write is replaced in the channel by a newer command before it is sent
+- **THEN** no report answers the displaced command
+
+### Requirement: Only Commands Are Bound
+The adapter SHALL bind each chargepoint command to its charger's controller from the first route to
+the last, so commands of one charger run one at a time. A report request (a message type ending in
+`.get_report`) SHALL NOT be bound, so it does not wait for the binding of a running command of the
+same charger. The framework's chargepoint service still holds its own lock while a command's
+controller call runs, and a report request waits for that call.
+
+#### Scenario: report request during a bound command
+- **WHEN** `cmd.state.get_report` arrives for a charger while a command for that charger is bound
+- **THEN** the report request is not held by that binding
+
+### Requirement: Coded Command Failures
+A command failing on the Easee cloud SHALL be answered with an error code and a plain sentence that
+carries no URL, charger serial, token or response body; those SHALL reach the log only. The code
+SHALL be `unauthorized` for HTTP 401 or 403, `not_found` for 404, `rate_limited` for 429, `unavailable` for a 5xx
+status or a request that never got an answer, and `device_refused` for any other refusal. The log
+line SHALL carry the request's method and URL. A charger whose stream is not connected, or whose
+phase mode cannot be mapped, SHALL answer a report request with `unavailable`. The HTTP client
+SHALL NOT log a failure it returns: the router logs it once. A failure that no error report
+carries (a failed ping, a failed refresh of a charger configuration or site the adapter already
+holds) SHALL be logged once by the caller that drops it.
+
+#### Scenario: Easee is unreachable
+- **WHEN** `cmd.charge.stop` fails because the Easee cloud does not answer
+- **THEN** the error report carries `unavailable` and a sentence without a URL
+
+#### Scenario: Easee refuses the credentials
+- **WHEN** a command is answered 401 by Easee
+- **THEN** the error report carries `unauthorized` and no log line is written by the HTTP client
+
+#### Scenario: Easee limits requests
+- **WHEN** a command is answered 429 by Easee
+- **THEN** the error report carries `rate_limited` and a sentence without a URL
+
+#### Scenario: the stream is lost
+- **WHEN** `cmd.state.get_report` arrives while the charger's stream is not connected
+- **THEN** the error report carries `unavailable`
+
+#### Scenario: the phase mode cannot be mapped
+- **WHEN** `cmd.phase_mode.get_report` arrives for a charger whose grid type is not detected yet
+- **THEN** the error report carries `unavailable` and a sentence without the charger serial
+
+#### Scenario: a ping fails
+- **WHEN** the charger's ping request is answered 401 by Easee
+- **THEN** the ping report says failed and one log line carries the request's method, URL and status
 
