@@ -28,3 +28,5 @@ sender) reads `Props` with no lock, so moving the write to another adapter gorou
 the fix needs a synchronised props setter in cliffhanger/fimpgo.
 Seen again on PR 252 run 47109269519 (commit f8e3111, 2026-12-03), the same test and the same two stacks; the rerun
 passed.
+Seen again in a local `make test` on PR 262 (postinst-only, 2026-12-04), the same test and the same two stacks; the
+rerun passed.
