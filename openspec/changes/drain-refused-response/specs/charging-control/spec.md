@@ -3,7 +3,7 @@
 ### Requirement: A refused request keeps its connection
 
 When Easee refuses a request, the adapter SHALL keep at most the first 1 KiB of the response body for the log and SHALL
-read the rest to the end, so the HTTP connection can be reused.
+read the rest to the end, up to 64 KiB, so the HTTP connection can be reused.
 
 #### Scenario: Refused request with a long body
 
