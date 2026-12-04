@@ -136,8 +136,9 @@ set_data_modes() {
 	# under it (secrets.json and its .bak, config.json.bak) keep whatever mode
 	# they were written with. A recursive u=rwX,go=rX would widen every one of
 	# them to 0644 until the adapter's pin at boot. Symlinks (defaults) are left
-	# alone by both passes.
-	fh-drop easee find "$NEW_DATA" -type d -exec chmod u=rwx,go=rx {} + || true
+	# alone by both passes. The directory pass is unbatched (\;): easee, unlike
+	# root, can only descend into a directory once its mode is fixed.
+	fh-drop easee find "$NEW_DATA" -type d -exec chmod u=rwx,go=rx {} \; || true
 	fh-drop easee find "$NEW_DATA" -type f -exec chmod go-w {} + || true
 
 	# secrets.json holds the adapter's OAuth tokens and must stay closed to
@@ -150,12 +151,13 @@ set_data_modes() {
 	# adapter chmods as easee and a planted link gains it nothing.
 	#
 	# A link left at one of these names would have the adapter write the next
-	# token set through it, so plant-cleanup stays. rm -f does not follow.
+	# token set through it, so plant-cleanup stays, as easee: a root rm would
+	# resolve data/ again after the check, through a symlink swapped in since.
 	for f in "$NEW_DATA/data/secrets.json" "$NEW_DATA/data/secrets.json.bak" \
 		"$NEW_DATA/data/config.json.bak"; do
 		if [ -L "$f" ]; then
 			echo "Warning: $f is a symlink, removing" >&2
-			rm -f "$f" || true
+			fh-drop easee rm -f "$f" || true
 		fi
 	done
 }
