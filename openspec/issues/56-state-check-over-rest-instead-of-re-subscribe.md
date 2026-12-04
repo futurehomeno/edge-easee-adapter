@@ -17,6 +17,10 @@ Unknown:
 - Whether the values must go through the observation handlers and their timestamp guard, or a plain comparison with
   the cache (re-subscribe only when they differ) is enough.
 
+2026-12-03: `GET /api/chargers/{id}/state` is no longer in Easee's API: its reference page answers 404 and the
+OpenAPI spec (`openspec/docs/easee-cloud-api.json`) does not list it. The documented way to read a charger's state is
+`GET /state/{serialNumber}/observations?ids=...`, limited to 100 requests per 5 minutes.
+
 What would close it: the request and its limits read from Easee's documentation (saved under `openspec/docs`), then a
 change that moves the watchdog and the after-command check to it, or a recorded decision not to.
 

@@ -26,3 +26,9 @@ show which state a running app should keep.
 A decision whether a failed re-login on a running app shall keep the current state (and the stored session) or end
 the session for good (then also clear the stored credentials, so a restart does not bring it back). Then a test from
 a running app and a requirement in `cloud-authentication`.
+
+Closed by `app-login-and-charger-list` (2026-12-03). Decided (the operator): a failed re-login on a running app
+keeps the current session and state; `cmd.auth.logout` ends a session. `Login` marks the app not configured on a
+failed login only when the credential store is empty. `TestApplication_Login` now starts the refused-login row from a
+running app with a stored session (state kept) and adds a row with no stored session (not configured). The old row
+started from a running lifecycle but an empty credential store, so it never covered a stored session.

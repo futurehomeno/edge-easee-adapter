@@ -18,3 +18,11 @@ within the adapter's own pause should be skipped.
 
 Update (2026-11-23): under a user stop a sub-minimum value sends nothing (issue 33), so the repeat happens only within
 the adapter's own pause.
+
+## Outcome (2026-12-03)
+Decided by the operator: repeats within the adapter's own pause are skipped (change `fewer-charging-writes`). While the
+pause holds, a further sub-minimum value sends nothing, neither a pause nor a re-sync, unless the cached reported state
+is charging: then the pause is sent again, the fail-safe for a charger resumed elsewhere. The cached state is read
+directly, so a lost stream does not skip a needed pause. A `cmd.charge.start` now clears the pause memory, so a
+sub-minimum value right after a start pauses again before the charger reports charging. Easee's answer to
+`pause_charging` on a paused charger is still not measured; it is now sent only to a charger that reports charging.
