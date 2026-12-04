@@ -1,4 +1,4 @@
-# 68: the offered-pause test saw the session report twice in `make test`
+# 69: the offered-pause test saw the session report twice in `make test`
 
 `make test` on `fix/postinst-r3` (base `release_3.4` at 06c9eff, postinst-only change), 2026-12-03:
 `TestEaseeAdapter/Offered_current_under_the_minimum_pauses_once_and_reports_the_session_once/#00` failed with
