@@ -269,6 +269,7 @@ func transportError(err error) error {
 // handleFailedResponse carries the URL and response body in the cause, which only the log shows.
 func (c *httpClient) handleFailedResponse(resp *http.Response, message string) error {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	cause := fmt.Errorf("%s %s: %s, status code: %d, body: %q", resp.Request.Method, resp.Request.URL, message, resp.StatusCode, body)
 
 	if readErr != nil {

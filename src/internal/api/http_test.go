@@ -5,9 +5,11 @@ package api_test
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1131,6 +1133,30 @@ func TestClient_FailureIsCodedAndNotLogged(t *testing.T) { //nolint:paralleltest
 	}
 
 	assert.Empty(t, hook.AllEntries())
+}
+
+func TestClient_FailureWithALongBodyKeepsTheConnection(t *testing.T) {
+	t.Parallel()
+
+	var conns atomic.Int32
+
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(strings.Repeat("x", 4096)))
+	}))
+	s.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	s.Start()
+	t.Cleanup(s.Close)
+
+	c := api.NewHTTPClient(s.Client(), s.URL)
+
+	require.Error(t, c.StopCharging(test.AccessToken, test.ChargerID))
+	require.Error(t, c.StopCharging(test.AccessToken, test.ChargerID))
+	assert.Equal(t, int32(1), conns.Load())
 }
 
 func TestClient_FailureCauseKeepsTheBodyReadError(t *testing.T) {
