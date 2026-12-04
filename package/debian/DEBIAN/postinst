@@ -136,8 +136,9 @@ set_data_modes() {
 	# under it (secrets.json and its .bak, config.json.bak) keep whatever mode
 	# they were written with. A recursive u=rwX,go=rX would widen every one of
 	# them to 0644 until the adapter's pin at boot. Symlinks (defaults) are left
-	# alone by both passes.
-	fh-drop easee find "$NEW_DATA" -type d -exec chmod u=rwx,go=rx {} + || true
+	# alone by both passes. The directory pass is unbatched (\;): easee, unlike
+	# root, can only descend into a directory once its mode is fixed.
+	fh-drop easee find "$NEW_DATA" -type d -exec chmod u=rwx,go=rx {} \; || true
 	fh-drop easee find "$NEW_DATA" -type f -exec chmod go-w {} + || true
 
 	# secrets.json holds the adapter's OAuth tokens and must stay closed to

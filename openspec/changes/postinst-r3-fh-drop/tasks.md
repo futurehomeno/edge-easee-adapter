@@ -3,6 +3,10 @@
 - [x] 1.2 postinst runs the removal through `fh-drop easee`
 - [x] 1.3 `postinst-lint.sh package/debian/DEBIAN` prints nothing
 
-## 2. Close
-- [x] 2.1 Packaging spec: drop the issue 54 limitation; archive issue 54
-- [ ] 2.2 Archive the change once merged
+## 2. Closed directories opened before descent
+- [x] 2.1 Test: a directory below one closed to easee ends 0755 (`TestPostinst_DataModesOpenClosedSubtree`)
+- [x] 2.2 The directory pass runs `chmod` once per directory (`-exec … \;`)
+
+## 3. Close
+- [x] 3.1 Packaging spec: drop the issue 54 limitation; archive issue 54
+- [ ] 3.2 Archive the change once merged

@@ -30,3 +30,8 @@ a symlink planted there:
 #### Scenario: planted secrets symlink
 - **WHEN** `data/secrets.json` is a symlink after the migration
 - **THEN** postinst warns and removes it as `easee` through `fh-drop`, and root runs no `rm` under `data/`
+
+#### Scenario: directory closed to easee
+- **WHEN** a directory under the data root has mode 0000 at configure
+- **THEN** the directory pass, run as `easee` one directory at a time, opens it to 0755 before descending, so the
+  directories below it end 0755 too
