@@ -8,11 +8,10 @@ inside `offered_current_wait_time` (issue 3). Every repeated sub-minimum value s
 without a mode writes a kept sub-minimum value, below `min_charging_current` (issue 53).
 
 Easee's API reference (`openspec/docs/easee-cloud-api.json`, added by change
-`replace-health-probe`): the charger-settings write the adapter uses "will only forward commands to
-device if new value != old value" and is "rate limited at max 20 requests per minute"; the dynamic
-charger current limit "is always cleared when the charger reboots or the charging cable is
-disconnected" (`set_dynamic_charger_current`). A rewrite of an unchanged value therefore only spends
-the rate limit, unless the charger dropped the value, which its dynamic-current echo shows.
+`replace-health-probe`): the dynamic charger current limit "is always cleared when the charger
+reboots or the charging cable is disconnected" (`set_dynamic_charger_current`). A rewrite of an
+unchanged value therefore gains nothing, unless the charger dropped the value, which its
+dynamic-current echo shows.
 
 ## What Changes
 - An unchanged offered current is skipped until the charger reports a different dynamic current

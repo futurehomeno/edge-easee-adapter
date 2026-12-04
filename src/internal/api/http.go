@@ -43,6 +43,7 @@ const (
 	chargerConfigURITemplate   = "/api/chargers/%s/config"
 	chargerSiteURITemplate     = "/api/chargers/%s/site"
 	chargerSettingsURITemplate = "/api/chargers/%s/settings"
+	dynamicCurrentURITemplate  = "/api/chargers/%s/commands/set_dynamic_charger_current"
 	chargerStopURITemplate     = "/api/chargers/%s/commands/pause_charging"
 	cableLockURITemplate       = "/api/chargers/%s/commands/lock_state"
 	phaseModeURITemplate       = "/api/chargers/%s/commands/set_phase_mode"
@@ -182,8 +183,9 @@ func (c *httpClient) UpdateMaxCurrent(accessToken, chargerID string, current flo
 }
 
 func (c *httpClient) UpdateDynamicCurrent(accessToken, chargerID string, current float64) error {
-	return c.postCommand(accessToken, c.buildURL(chargerSettingsURITemplate, chargerID),
-		dynamicCurrentBody{DynamicChargerCurrent: current}, "update dynamic current request")
+	// Minutes 0 keeps the limit until the next write, a reboot or an unplug. Documented to answer 200.
+	return c.postCommand(accessToken, c.buildURL(dynamicCurrentURITemplate, chargerID),
+		dynamicCurrentBody{Amps: int(current)}, "update dynamic current request", http.StatusOK, http.StatusAccepted)
 }
 
 func (c *httpClient) StopCharging(accessToken, chargerID string) error {

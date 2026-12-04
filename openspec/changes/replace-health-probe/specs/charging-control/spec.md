@@ -3,7 +3,9 @@
 ### Requirement: Easee HTTP Requests
 Every call to the Easee REST API other than the login and the token refresh SHALL carry the header
 `Authorization: Bearer <access token>` and go to the configured `easee_base_url`. The commands SHALL be sent as:
-- dynamic (offered) current: `POST /api/chargers/{id}/settings` with `{"dynamicChargerCurrent": <A>}`;
+- dynamic (offered) current: `POST /api/chargers/{id}/commands/set_dynamic_charger_current` with
+  `{"amps": <A>, "minutes": 0}`, whole amperes; `minutes` 0 keeps the limit until the next write, a reboot or an
+  unplug. Easee deprecated the `dynamicChargerCurrent` setting this replaces (issue 59, Easee, 2026-12-04);
 - max current: `POST /api/chargers/{id}/settings` with `{"maxChargerCurrent": <A>}`;
 - stop: `POST /api/chargers/{id}/commands/pause_charging` with no body and no content type;
 - cable lock: `POST /api/chargers/{id}/commands/lock_state` with `{"state": <bool>}`;
@@ -17,7 +19,8 @@ the status code. A read whose body does not decode SHALL fail.
 
 #### Scenario: offered current written
 - **WHEN** 10 A is written as the dynamic current of charger `XX12345`
-- **THEN** `POST /api/chargers/XX12345/settings` is sent with `{"dynamicChargerCurrent":10}` and the bearer token
+- **THEN** `POST /api/chargers/XX12345/commands/set_dynamic_charger_current` is sent with
+  `{"amps":10,"minutes":0}` and the bearer token
 
 #### Scenario: stop sent
 - **WHEN** a stop is sent for charger `XX12345`
