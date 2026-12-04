@@ -13,11 +13,9 @@ value as its dynamic current (observation 48) and is connected; once the charger
 one, or while it is not connected, the value SHALL be written again (the operator, 2026-12-03,
 issue 3). A session end clears the requested
 value, so the first value of a new session is always written. Easee's API reference
-(`openspec/docs/easee-cloud-api.json`) says the charger-settings write the adapter uses "will only
-forward commands to device if new value != old value" and is "rate limited at max 20 requests per
-minute", and that the dynamic charger current limit "is always cleared when the charger reboots or
-the charging cable is disconnected" (`set_dynamic_charger_current`): rewriting an unchanged value
-only spends the rate limit, unless the charger dropped it, which its echo shows. When the write goes
+(`openspec/docs/easee-cloud-api.json`) says the dynamic charger current limit "is always cleared when
+the charger reboots or the charging cable is disconnected" (`set_dynamic_charger_current`): rewriting
+an unchanged value gains nothing, unless the charger dropped it, which its echo shows. When the write goes
 out immediately, the requested value SHALL be cached with the current hub time and the adapter SHALL
 wait up to `current_wait_duration` (default 3s) for the charger to echo it back over SignalR; a
 deferred write does both when it is sent. The wait SHALL resolve on either the value delivered by

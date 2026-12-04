@@ -271,7 +271,6 @@ func TestClient_LogsDeprecationHeaders(t *testing.T) {
 	}, got)
 }
 
-//nolint:dupl
 func TestClient_UpdateMaxCurrent(t *testing.T) {
 	clock.Mock(time.Date(2022, time.September, 10, 8, 0o0, 12, 0o0, time.UTC))
 
@@ -539,7 +538,6 @@ func TestClient_SetCableAlwaysLocked(t *testing.T) {
 	}
 }
 
-//nolint:dupl
 func TestClient_UpdateDynamicCurrent(t *testing.T) {
 	t.Parallel()
 
@@ -559,14 +557,26 @@ func TestClient_UpdateDynamicCurrent(t *testing.T) {
 			serverHandler: newTestHandler(t, []call{
 				{
 					requestMethod: http.MethodPost,
-					requestPath:   "/api/chargers/XX12345/settings",
-					requestBody:   `{"dynamicChargerCurrent":10}`,
+					requestPath:   "/api/chargers/XX12345/commands/set_dynamic_charger_current",
+					requestBody:   `{"amps":10,"minutes":0}`,
 					requestHeaders: map[string]string{
 						"Authorization": "Bearer test.access.token",
 					},
-					responseCode: http.StatusAccepted,
+					responseCode: http.StatusOK,
 				},
 			}...),
+			current: 10,
+		},
+		{
+			name:        "Easee answers 202",
+			chargerID:   test.ChargerID,
+			accessToken: test.AccessToken,
+			serverHandler: newTestHandler(t, call{
+				requestMethod: http.MethodPost,
+				requestPath:   "/api/chargers/XX12345/commands/set_dynamic_charger_current",
+				requestBody:   `{"amps":10,"minutes":0}`,
+				responseCode:  http.StatusAccepted,
+			}),
 			current: 10,
 		},
 		{
@@ -575,8 +585,8 @@ func TestClient_UpdateDynamicCurrent(t *testing.T) {
 			accessToken: test.AccessToken,
 			serverHandler: newTestHandler(t, call{
 				requestMethod: http.MethodPost,
-				requestPath:   "/api/chargers/XX12345/settings",
-				requestBody:   `{"dynamicChargerCurrent":10}`,
+				requestPath:   "/api/chargers/XX12345/commands/set_dynamic_charger_current",
+				requestBody:   `{"amps":10,"minutes":0}`,
 				requestHeaders: map[string]string{
 					"Authorization": "Bearer test.access.token",
 				},
