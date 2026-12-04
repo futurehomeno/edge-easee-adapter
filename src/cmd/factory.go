@@ -48,7 +48,7 @@ type serviceContainer struct {
 	manifestLoader  manifest.Loader
 	eventManager    event.Manager
 	adapter         adapter.Adapter
-	thingFactory    adapter.ThingFactory
+	thingFactory    *easee.ThingFactory
 	adapterState    adapter.State
 	httpClient      *http.Client
 	easeeHTTPClient api.HTTPClient
@@ -85,30 +85,34 @@ func getConfigService() *config.Service {
 
 func getCredentialsStore() *config.CredentialsStore {
 	if services.credentialsStore == nil {
-		services.credentialsStore = config.NewCredentialsStore(bootstrap.GetConfigurationDirectory())
-
-		// Logged, not fatal: a corrupt secrets file is otherwise a boot loop, and the degraded
-		// start already exists - Initialize marks the app not configured and a login rewrites
-		// the file. Unlike the migration below, nothing is lost by continuing that a restart
-		// would recover.
-		//
-		// The model is discarded rather than trusted: json.Unmarshal writes each field as it
-		// decodes, so a file that fails partway through leaves what it had already parsed
-		// behind - enough for the app to come up claiming a session it only half has. The
-		// error itself is not logged: cliffhanger's loadFile embeds the whole file body in it,
-		// which for secrets.json is the tokens.
-		if err := services.credentialsStore.Load(); err != nil {
-			services.credentialsStore.DiscardLoaded()
-
-			log.Errorf("[config] Load credentials failed, starting logged out (error omitted: it carries the file body)")
-		} else {
-			config.SealPlainSecrets(bootstrap.GetConfigurationDirectory(), services.credentialsStore)
-		}
-
-		config.PinSecretModes(bootstrap.GetConfigurationDirectory())
+		services.credentialsStore = loadCredentialsStore(bootstrap.GetConfigurationDirectory())
 	}
 
 	return services.credentialsStore
+}
+
+func loadCredentialsStore(workDir string) *config.CredentialsStore {
+	store := config.NewCredentialsStore(workDir)
+
+	// Logged, not fatal: a corrupt secrets file is otherwise a boot loop, and the degraded
+	// start already exists - Initialize marks the app not configured and a login rewrites
+	// the file. Unlike the migration below, nothing is lost by continuing that a restart
+	// would recover.
+	//
+	// The model is discarded rather than trusted: json.Unmarshal writes each field as it
+	// decodes, so a file that fails partway through leaves what it had already parsed
+	// behind - enough for the app to come up claiming a session it only half has.
+	if err := store.Load(); err != nil {
+		store.DiscardLoaded()
+
+		log.Errorf("[config] Load credentials failed, starting logged out: %v", err)
+	} else {
+		config.SealPlainSecrets(workDir, store)
+	}
+
+	config.PinSecretModes(workDir)
+
+	return store
 }
 
 // migrateConfig returns the migration error instead of only logging it: the v5->v6 step moves
@@ -136,6 +140,8 @@ func migrateConfig(cfgSvc *config.Service, credentials *config.CredentialsStore)
 		}},
 		cliffCfg.Migration{From: 6, To: 7, Do: cfg.MigrateOfferedCurrentWaitTime},
 		cliffCfg.Migration{From: 7, To: 8, Do: cfg.MigrateTelemetryOn},
+		cliffCfg.Migration{From: 8, To: 9, Do: cfg.MigratePollingInterval},
+		cliffCfg.Migration{From: 9, To: 10, Do: cfg.MigrateSignalRBackoffSchedule},
 	)
 	if err != nil {
 		return fmt.Errorf("migrate config: %w", err)
@@ -275,13 +281,14 @@ func getAdapterState() adapter.State {
 	return services.adapterState
 }
 
-func getThingFactory(cfg *config.Config) adapter.ThingFactory {
+func getThingFactory(cfg *config.Config) *easee.ThingFactory {
 	if services.thingFactory == nil {
 		services.thingFactory = easee.NewThingFactory(
 			getEaseeAPIClient(cfg),
 			getConfigService(),
 			getSignalRManager(cfg),
 			getSessionStorage(cfg),
+			getMQTT(cfg).Publish,
 		)
 	}
 
@@ -382,6 +389,7 @@ func newRouting(cfg *config.Config) []*cliffRouter.Routing {
 		getApplication(cfg),
 		getAdapter(cfg),
 		getTelemetry(cfg),
+		getThingFactory(cfg).ControllerByAddress,
 	)
 }
 

@@ -207,11 +207,12 @@ ID, and a product hash of `Easee - Easee - <product>`.
 Thing creation SHALL refresh the charger state from `/api/chargers/{id}/config` and
 `/api/chargers/{id}/site`, persisting the refreshed state. When a refresh fails for any reason but
 the persisted state already holds the data that refresh would supply (`IsConfigUpdateNeeded` /
-`IsSiteUpdateNeeded` returns false), the error SHALL be suppressed and the stored data kept. Any
-other refresh failure SHALL be logged as a warning and the thing SHALL still be created from the
-stored state, with the state NOT persisted, so a stored state that failed to load is not overwritten
-with zeros. A refresh failure SHALL NOT abort creation: things are created in a loop that stops at
-the first error, so one unreachable charger would otherwise take every remaining charger with it.
+`IsSiteUpdateNeeded` returns false), the error SHALL be logged as a warning with the charger ID and
+not returned, and the stored data kept. Any other refresh failure SHALL be logged as a warning and
+the thing SHALL still be created from the stored state, with the state NOT persisted, so a stored
+state that failed to load is not overwritten with zeros. A refresh failure SHALL NOT abort creation:
+things are created in a loop that stops at the first error, so one unreachable charger would
+otherwise take every remaining charger with it.
 
 #### Scenario: refresh fails and the state still needs that update
 - **WHEN** the state refresh fails for any reason and the state still needs that update
@@ -220,7 +221,8 @@ the first error, so one unreachable charger would otherwise take every remaining
 
 #### Scenario: refresh fails but the stored state already holds the data
 - **WHEN** the state refresh fails for any reason but the stored state already holds the data
-- **THEN** the error is suppressed and the thing is created from the stored state
+- **THEN** a warning naming the charger and the error is logged, the error is not returned, and the
+  thing is created from the stored state
 
 #### Scenario: stored state unreadable
 - **WHEN** the persisted state cannot be decoded
@@ -238,19 +240,6 @@ configured regardless of those errors.
 - **WHEN** resetting the configuration fails
 - **THEN** the credentials are still cleared, the joined error is returned, and the app is marked
   not configured
-
-### Requirement: Manifest Charger List Cache
-The manifest device selector SHALL reuse a successfully fetched charger list for 10 seconds, SHALL
-not cache a failed fetch, and SHALL drop the cached list on login and logout. Other charger list
-reads (login, configure, re-seed) SHALL always fetch fresh.
-
-#### Scenario: back-to-back manifest requests
-- **WHEN** the manifest is requested twice within 10 seconds while authenticated
-- **THEN** the chargers are fetched from Easee once
-
-#### Scenario: cache expired, failed or account changed
-- **WHEN** the previous fetch failed, is older than 10 seconds, or a login or logout happened since
-- **THEN** the next manifest request fetches the chargers again
 
 ### Requirement: A Wiring Fault Does Not Replace The Stored Topology
 A charger-config refresh whose `DetectedPowerGridType` yields zero phases SHALL leave the grid type,
@@ -275,4 +264,61 @@ this condition, and a later healthy reading SHALL be applied normally.
 - **WHEN** a wiring fault is the first reading a charger ever returns
 - **THEN** the state keeps its zero value, exactly as before the refresh, and the thing is created
   with the supported-max-current fallback
+
+### Requirement: FIMP Topics And Route Bundles
+The adapter SHALL subscribe to the command topics `pt:j1/mt:cmd/rt:ad/rn:easee/ad:1` and
+`pt:j1/mt:cmd/rt:dev/rn:easee/ad:1/+/+`, SHALL publish with the source `easee`, and SHALL register for service
+discovery as resource `easee` of type `ad`, instance `1`, with its package name and version. Next to its own routes
+it SHALL register the framework's adapter routes (`cmd.thing.get_inclusion_report`, `cmd.thing.delete`,
+`cmd.network.reset`, `cmd.network.get_node`, `cmd.network.get_all_nodes`, `cmd.ping.send`), the app routes
+(`cmd.app.get_state`, `cmd.config.get_extended_report`, `cmd.app.get_manifest`, `cmd.config.extended_set`,
+`cmd.app.uninstall`, `cmd.app.get_diag`, `cmd.auth.login`, `cmd.auth.logout`) and the car-charger thing routes.
+The app has no reset and no token authorization, so `cmd.app.reset` and `cmd.auth.set_tokens` SHALL NOT be routed.
+
+#### Scenario: command to a charger
+- **WHEN** a command is published on `pt:j1/mt:cmd/rt:dev/rn:easee/ad:1/sv:chargepoint/ad:1`
+- **THEN** the adapter receives and handles it
+
+#### Scenario: inclusion report requested
+- **WHEN** `cmd.thing.get_inclusion_report` is published on `pt:j1/mt:cmd/rt:ad/rn:easee/ad:1`
+- **THEN** the inclusion report is published on `pt:j1/mt:evt/rt:ad/rn:easee/ad:1`
+
+#### Scenario: token authorization sent
+- **WHEN** `cmd.auth.set_tokens` is published for the `easee` service
+- **THEN** no route handles it
+
+### Requirement: Charger List Cache
+Every read of the charger list - the manifest device selector, `Configure`, the login seeding and the re-seed at
+initialization - SHALL go through one cache that reuses a successfully fetched list for 1 minute, because Easee
+limits `GET /api/chargers` to 2 requests a minute and setup sends the login, the manifest polls and `Configure` close
+together. A failed fetch SHALL NOT be cached. A login SHALL drop the cached list once the authenticator has accepted it
+and before it seeds the chargers, so a list read with the previous session is never reused; a refused login SHALL
+keep it, because the session it was read with stays; a logout and an uninstall SHALL drop it too. A re-seed refused because selected chargers are missing from the list SHALL drop it, so each attempt of the
+retry budget judges a fresh list.
+
+#### Scenario: back-to-back manifest requests
+- **WHEN** the manifest is requested twice within 1 minute while authenticated
+- **THEN** the chargers are fetched from Easee once
+
+#### Scenario: configure after the manifest
+- **WHEN** the manifest is requested and the selection is configured within 1 minute
+- **THEN** the chargers are fetched from Easee once
+
+#### Scenario: login fetches fresh
+- **WHEN** a login succeeds while the cached list is less than a minute old
+- **THEN** the chargers are fetched again before they are seeded, and a manifest requested right after reuses
+  that list
+
+#### Scenario: cache expired, failed or account changed
+- **WHEN** the previous fetch failed, is older than 1 minute, or a successful login, a logout or an uninstall
+  happened since
+- **THEN** the next read fetches the chargers again
+
+#### Scenario: refused login keeps the list
+- **WHEN** a login is refused while the cached list is less than a minute old
+- **THEN** a manifest requested right after reuses that list
+
+#### Scenario: partial list refused
+- **WHEN** a re-seed is refused because a selected charger is missing from the cached list
+- **THEN** the next attempt fetches the chargers again
 

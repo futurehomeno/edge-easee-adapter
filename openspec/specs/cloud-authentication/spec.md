@@ -208,10 +208,11 @@ log the reconnection and set the state to connected.
 - **THEN** the reason is logged at debug level and the connection state becomes disconnected
 
 ### Requirement: Re-login With Stored Password
-Easee ends a session 60 days after the password login, whatever refreshes happen in between. While
+Easee ends a session when its refresh token expires. While
 a password is stored, the token exchange SHALL log in again with the stored username and password
-instead of refreshing when the refresh token expires within 25 hours or has expired, and SHALL do
-the same when Easee rejects a refresh as unauthorized. The new session SHALL be written through the
+instead of refreshing when the refresh token expires within 2 hours or has expired, and SHALL do
+the same when Easee rejects a refresh as unauthorized. 2 hours is two lifetimes of the 60-minute access token, so at
+least one exchange falls inside it before the session ends. The new session SHALL be written through the
 same guarded write as a refresh, so a logout or login landing during the re-login wins. A login
 Easee rejects with 400, 401 or 403 SHALL forget the stored password, so the app ends the session
 as it did before and never repeats a rejected login. Any other failure SHALL keep the password.
@@ -225,8 +226,12 @@ other failure is left to the backoff. An exchange SHALL log in at most once.
 - **AND** no auth loss is reported
 
 #### Scenario: session about to end
-- **WHEN** the access token is due for refresh and the refresh token expires within 25 hours
+- **WHEN** the access token is due for refresh and the refresh token expires within 2 hours
 - **THEN** the adapter logs in with the stored password instead of refreshing
+
+#### Scenario: session with hours left
+- **WHEN** the access token is due for refresh, a password is stored and the refresh token expires in 20 hours
+- **THEN** the adapter refreshes and does not log in with the stored password
 
 #### Scenario: login fails before the session ends
 - **WHEN** that login fails while the refresh token is still valid
@@ -252,7 +257,9 @@ other failure is left to the backoff. An exchange SHALL log in at most once.
 ### Requirement: Stored Password Encrypted
 The credential store SHALL write the username and password to the secrets file encrypted with
 AES-256-GCM under a key built into the adapter, and SHALL read back a plain-text value written by an
-earlier version. A value that does not decrypt SHALL read as empty without failing the load.
+earlier version. A value that does not decrypt SHALL read as empty without failing the load. A load that leaves the
+username empty SHALL drop the password too, so a username that did not decrypt never sends a re-login with an empty
+one.
 
 #### Scenario: Secrets file holds no plain password
 - **WHEN** credentials with a username and password are saved
@@ -266,7 +273,101 @@ earlier version. A value that does not decrypt SHALL read as empty without faili
 - **WHEN** the stored password cannot be decrypted
 - **THEN** loading keeps the tokens and reads the password as empty
 
+#### Scenario: Username that does not decrypt
+- **WHEN** the stored username cannot be decrypted and the password can
+- **THEN** loading keeps the tokens and reads both the username and the password as empty
+
 #### Scenario: Plain-text secrets sealed at startup
 - **WHEN** the adapter starts with a secrets file, or its backup, holding a plain-text username or password
 - **THEN** it rewrites the file encrypted and removes the backup that holds the plain text
+
+### Requirement: Access Token Lifetime Logging
+Every token response Easee accepts, from the password login, the re-login with the stored password
+and the refresh exchange, SHALL be logged at info level as
+`[auth] Access token expiresIn=<n>s expiresAt=<time> refreshExpiresAt=<refresh time>`. `<n>` is the `expiresIn`
+the response carried. `<time>` is the access token expiry derived as in Credential Expiry Derivation - the JWT
+`exp` claim, falling back to now plus `expiresIn`. `<refresh time>` is the `exp` claim of the refresh token the
+response carried. Both are in RFC 3339 local time, the zone of the log timestamps. The line carries times only,
+never a token. It exists so field logs show the lifetimes Easee actually issues; no refresh
+timing depends on it. It is info, not debug, because hubs ship with `log_level: info`: beta logs
+then carry it without a level change, at about one line per token lifetime.
+
+#### Scenario: login logs the lifetime
+- **WHEN** a login returns `expiresIn` 3600, an access token whose `exp` claim is T and a refresh token whose
+  `exp` claim is R
+- **THEN** an info line reads
+  `[auth] Access token expiresIn=3600s expiresAt=<T in RFC 3339 local time> refreshExpiresAt=<R in RFC 3339 local time>`
+
+#### Scenario: refresh logs the lifetime
+- **WHEN** a token refresh returns `expiresIn` 3600, an access token whose `exp` claim is T and a refresh token
+  whose `exp` claim is R
+- **THEN** an info line reads
+  `[auth] Access token expiresIn=3600s expiresAt=<T in RFC 3339 local time> refreshExpiresAt=<R in RFC 3339 local time>`
+
+### Requirement: Login Request
+`Authenticator.Login` SHALL refuse a username or password that is empty or only whitespace with
+`ErrEmptyCredentials`, without calling Easee, because Easee counts failed logins per account and locks the account
+for about an hour, which then also rejects the user's valid logins. The login request SHALL send the username and
+password with surrounding whitespace removed, as `userName` and `password`, with content type `application/*+json`.
+An answer of 400, 401 or 403 SHALL be reported as `ErrInvalidCredentials`; any other status except 200 SHALL be
+returned as an error naming the status code.
+
+#### Scenario: blank password
+- **WHEN** `Login` is called with the password `"   "`
+- **THEN** it returns `ErrEmptyCredentials` and no request is sent
+
+#### Scenario: Easee refuses the password
+- **WHEN** the login is answered with 401
+- **THEN** the error is `ErrInvalidCredentials` and names status code 401
+
+#### Scenario: Easee fails
+- **WHEN** the login is answered with 500
+- **THEN** the error names status code 500 and is not `ErrInvalidCredentials`
+
+### Requirement: Application Login Lifecycle
+`cmd.auth.login` SHALL log in through the authenticator and then register the selected chargers. When the login
+fails and the credential store holds no session, or the chargers cannot be registered, the app SHALL be marked not
+configured (app health not configured, config not configured, disconnected, not authenticated) and the error SHALL be
+returned. When the login fails while a session is stored, the app SHALL keep its state and the error SHALL be
+returned: the authenticator stores nothing on a failure, so the stored session and the SignalR client keep working,
+and `cmd.auth.logout` is the route that ends a session. On success the app SHALL be marked running (configured,
+authenticated, connected) and then ping Easee with `GET /api/accounts/profile`, so a failed ping leaves it
+authenticated but disconnected.
+
+#### Scenario: successful login
+- **WHEN** Easee accepts the credentials and the chargers are registered
+- **THEN** the app is running, configured, authenticated and connected
+
+#### Scenario: Easee refuses the login
+- **WHEN** the authenticator returns an error and no session is stored
+- **THEN** the app is not configured, not authenticated and disconnected, and the error is returned
+
+#### Scenario: login refused on a running app
+- **WHEN** the app runs on a stored session and the authenticator refuses a new login, for a wrong or blank
+  password
+- **THEN** the app stays running, configured, authenticated and connected, the stored session is kept, and the
+  error is returned
+
+#### Scenario: chargers cannot be registered
+- **WHEN** the login succeeds but registering the chargers fails
+- **THEN** the app is not configured, not authenticated and disconnected, and the error is returned
+
+#### Scenario: ping fails after the login
+- **WHEN** the login and the registration succeed but the ping fails
+- **THEN** the app is running, configured and authenticated, and disconnected
+
+### Requirement: Re-login Reason Logging
+Every re-login with the stored password SHALL be logged at info level before the login is sent, as
+`[auth] Log in again with the stored password: <reason>`. A re-login because the session ends SHALL give the
+reason `session ends at <time>`, where `<time>` is the stored refresh token expiry it acted on, in RFC 3339 local
+time. A re-login because Easee rejected a refresh SHALL give the reason `refresh rejected`. The line carries times
+only, never a token or the password.
+
+#### Scenario: session about to end
+- **WHEN** the exchange logs in again because the refresh token expires at E
+- **THEN** an info line reads `[auth] Log in again with the stored password: session ends at <E in RFC 3339 local time>`
+
+#### Scenario: refresh rejected
+- **WHEN** the exchange logs in again because Easee rejected the refresh as unauthorized
+- **THEN** an info line reads `[auth] Log in again with the stored password: refresh rejected`
 

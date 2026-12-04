@@ -6,11 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/futurehomeno/cliffhanger/auth"
 	"github.com/futurehomeno/cliffhanger/httpclient"
+	"github.com/futurehomeno/cliffhanger/router"
+	"github.com/futurehomeno/fimpgo/fimptype"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 
@@ -33,15 +38,15 @@ const (
 	loginURI        = "/api/accounts/login"
 	tokenRefreshURI = "/api/accounts/refresh_token" //nolint:gosec
 	chargersURI     = "/api/chargers"
-	healthURI       = "/health"
+	profileURI      = "/api/accounts/profile"
 
 	chargerConfigURITemplate   = "/api/chargers/%s/config"
 	chargerSiteURITemplate     = "/api/chargers/%s/site"
 	chargerSettingsURITemplate = "/api/chargers/%s/settings"
+	dynamicCurrentURITemplate  = "/api/chargers/%s/commands/set_dynamic_charger_current"
 	chargerStopURITemplate     = "/api/chargers/%s/commands/pause_charging"
 	cableLockURITemplate       = "/api/chargers/%s/commands/lock_state"
 	phaseModeURITemplate       = "/api/chargers/%s/commands/set_phase_mode"
-	chargerSessionsURITemplate = "/api/sessions/charger/%s/sessions/descending?limit=2"
 	chargerDetailsURITemplate  = "/api/chargers/%s/details?alwaysGetChargerAccessLevel=false"
 
 	authorizationHeader = "Authorization"
@@ -69,9 +74,12 @@ type HTTPClient interface {
 	Ping(accessToken string) error
 }
 
+var idSegment = regexp.MustCompile(`[^/]*\d[^/]*`)
+
 type httpClient struct {
 	httpClient *http.Client
 	baseURL    string
+	deprecated sync.Map
 }
 
 func NewHTTPClient(http *http.Client, baseURL string) HTTPClient {
@@ -93,16 +101,14 @@ func (c *httpClient) Login(userName, password string) (*model.Credentials, error
 		return nil, errors.Wrap(err, "failed to create login request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
-		return nil, fmt.Errorf("transport error: %w", err)
+		return nil, transportError(err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		c.logFailedResponse(resp)
-
 		err = c.handleFailedResponse(resp, "login request failed: unexpected status code")
 		if resp.StatusCode == http.StatusBadRequest || errors.Is(err, httpclient.ErrUnauthorized) {
 			err = fmt.Errorf("%w: %w", ErrInvalidCredentials, err)
@@ -122,6 +128,8 @@ func (c *httpClient) Login(userName, password string) (*model.Credentials, error
 		return nil, errors.New("login response carries no access token")
 	}
 
+	logTokenLifetime(credentials)
+
 	return credentials, nil
 }
 
@@ -137,16 +145,14 @@ func (c *httpClient) RefreshToken(accessToken, refreshToken string) (*model.Cred
 		return nil, errors.Wrap(err, "failed to create token refresh request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
-		return nil, fmt.Errorf("transport error: %w", err)
+		return nil, transportError(err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		c.logFailedResponse(resp)
-
 		return nil, c.handleFailedResponse(resp, "token refresh request failed")
 	}
 
@@ -160,7 +166,15 @@ func (c *httpClient) RefreshToken(accessToken, refreshToken string) (*model.Cred
 		return nil, errors.New("token refresh response carries no access token")
 	}
 
+	logTokenLifetime(loginData)
+
 	return loginData, nil
+}
+
+func logTokenLifetime(credentials *model.Credentials) {
+	log.Infof("[auth] Access token expiresIn=%ds expiresAt=%s refreshExpiresAt=%s",
+		credentials.ExpiresIn, accessTokenExpiry(credentials).Local().Format(time.RFC3339),
+		tokenExpiration(credentials.RefreshToken, time.Time{}).Local().Format(time.RFC3339))
 }
 
 func (c *httpClient) UpdateMaxCurrent(accessToken, chargerID string, current float64) error {
@@ -169,8 +183,9 @@ func (c *httpClient) UpdateMaxCurrent(accessToken, chargerID string, current flo
 }
 
 func (c *httpClient) UpdateDynamicCurrent(accessToken, chargerID string, current float64) error {
-	return c.postCommand(accessToken, c.buildURL(chargerSettingsURITemplate, chargerID),
-		dynamicCurrentBody{DynamicChargerCurrent: current}, "update dynamic current request")
+	// Minutes 0 keeps the limit until the next write, a reboot or an unplug. Documented to answer 200.
+	return c.postCommand(accessToken, c.buildURL(dynamicCurrentURITemplate, chargerID),
+		dynamicCurrentBody{Amps: int(current)}, "update dynamic current request", http.StatusOK, http.StatusAccepted)
 }
 
 func (c *httpClient) StopCharging(accessToken, chargerID string) error {
@@ -225,57 +240,60 @@ func (c *httpClient) ChargerDetails(accessToken string, chargerID string) (model
 }
 
 func (c *httpClient) Ping(accessToken string) error {
-	req, err := httpclient.NewJSONRequest(context.Background(), http.MethodGet, c.baseURL+healthURI, nil,
-		map[string]string{authorizationHeader: c.bearerTokenHeader(accessToken)})
-	if err != nil {
-		return errors.Wrap(err, "failed to create ping request")
-	}
+	return c.getResponse(&struct{}{}, c.baseURL+profileURI, accessToken)
+}
 
+func (c *httpClient) do(req *http.Request) (*http.Response, error) {
 	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("transport error: %w", err)
+	if err != nil || resp.Header.Get("Deprecation") == "" && resp.Header.Get("Sunset") == "" {
+		return resp, err
 	}
 
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		c.logFailedResponse(resp)
-
-		return c.handleFailedResponse(resp, "ping request failed: unexpected status code")
+	endpoint := resp.Request.Method + " " + idSegment.ReplaceAllString(resp.Request.URL.Path, "{id}")
+	if _, warned := c.deprecated.LoadOrStore(endpoint, true); !warned {
+		log.Warnf("[api] Easee flags %s deprecated: Deprecation=%s Sunset=%s Link=%s", endpoint,
+			resp.Header.Get("Deprecation"), resp.Header.Get("Sunset"), strings.Join(resp.Header.Values("Link"), ", "))
 	}
 
-	return nil
+	return resp, nil
 }
 
 func (c *httpClient) buildURL(path string, args ...any) string {
 	return c.baseURL + fmt.Sprintf(path, args...)
 }
 
+func transportError(err error) error {
+	return router.NewError(fimptype.ErrorCodeUnavailable, "Easee cloud cannot be reached", fmt.Errorf("transport error: %w", err))
+}
+
+// handleFailedResponse carries the URL and response body in the cause, which only the log shows.
 func (c *httpClient) handleFailedResponse(resp *http.Response, message string) error {
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	cause := fmt.Errorf("%s %s: %s, status code: %d, body: %q", resp.Request.Method, resp.Request.URL, message, resp.StatusCode, body)
+
+	if readErr != nil {
+		cause = fmt.Errorf("%w (body read: %w)", cause, readErr)
+	}
+
 	// ErrorFromResponse is nil below 300, and the command endpoints treat anything but 202 as a
 	// failure - Easee answers some of them 200. Wrapping nil renders as %!w(<nil>).
 	if err := httpclient.ErrorFromResponse(resp); err != nil {
-		return fmt.Errorf("%s, status code: %d: %w", message, resp.StatusCode, err)
+		cause = fmt.Errorf("%w: %w", cause, err)
 	}
 
-	return fmt.Errorf("%s, status code: %d", message, resp.StatusCode)
-}
-
-func (c *httpClient) logFailedResponse(resp *http.Response) {
-	if resp == nil {
-		return
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return router.NewError(fimptype.ErrorCodeUnauthorized, "Easee refused the credentials", cause)
+	case resp.StatusCode == http.StatusNotFound:
+		return router.NewError(fimptype.ErrorCodeNotFound, "Easee does not know the charger", cause)
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return router.NewError(fimptype.ErrorCodeRateLimited, "the Easee cloud limits requests for now", cause)
+	case resp.StatusCode >= http.StatusInternalServerError:
+		return router.NewError(fimptype.ErrorCodeUnavailable, "Easee cloud is not available", cause)
+	default:
+		return router.NewError(fimptype.ErrorCodeDeviceRefused, "Easee refused the request", cause)
 	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.WithError(err).
-			Errorf("%s %s %s: failed to read response body", resp.Request.Method, resp.Request.URL.String(), resp.Status)
-
-		return
-	}
-
-	log.WithField("body", string(body)).
-		Errorf("%s %s resulted in %s", resp.Request.Method, resp.Request.URL.String(), resp.Status)
 }
 
 func (c *httpClient) readResponseBody(r *http.Response, body any) error {
@@ -305,9 +323,9 @@ func (c *httpClient) postCommand(accessToken, url string, body any, message stri
 		return errors.Wrap(err, "failed to create "+message)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
-		return fmt.Errorf("transport error: %w", err)
+		return transportError(err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
@@ -317,8 +335,6 @@ func (c *httpClient) postCommand(accessToken, url string, body any, message stri
 	}
 
 	if !slices.Contains(okStatuses, resp.StatusCode) {
-		c.logFailedResponse(resp)
-
 		return c.handleFailedResponse(resp, message+" failed: unexpected status code")
 	}
 
@@ -332,9 +348,9 @@ func (c *httpClient) getResponse(state any, url, accessToken string) error {
 		return errors.Wrap(err, "failed to create request")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
-		return fmt.Errorf("transport error: %w", err)
+		return transportError(err)
 	}
 
 	defer func() {
@@ -344,7 +360,6 @@ func (c *httpClient) getResponse(state any, url, accessToken string) error {
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		c.logFailedResponse(resp)
 		return c.handleFailedResponse(resp, "unexpected status code")
 	}
 

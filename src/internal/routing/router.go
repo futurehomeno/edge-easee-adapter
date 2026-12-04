@@ -1,7 +1,10 @@
 package routing
 
 import (
+	"strings"
+
 	cliffAdapter "github.com/futurehomeno/cliffhanger/adapter"
+	"github.com/futurehomeno/cliffhanger/adapter/service/chargepoint"
 	"github.com/futurehomeno/cliffhanger/adapter/thing"
 	"github.com/futurehomeno/cliffhanger/app"
 	"github.com/futurehomeno/cliffhanger/bootstrap"
@@ -10,10 +13,17 @@ import (
 	"github.com/futurehomeno/cliffhanger/router"
 	"github.com/futurehomeno/cliffhanger/selection"
 	"github.com/futurehomeno/cliffhanger/telemetry"
+	"github.com/futurehomeno/fimpgo"
 	"github.com/futurehomeno/fimpgo/fimptype"
 
 	"github.com/futurehomeno/edge-easee-adapter/internal/config"
 )
+
+// Controller is the part of a charger's controller the routing drives.
+type Controller interface {
+	Bind(request *fimpgo.Message)
+	Unbind(request *fimpgo.Message)
+}
 
 func New(
 	cfgSrv *config.Service,
@@ -21,6 +31,7 @@ func New(
 	application app.App,
 	adapter cliffAdapter.Adapter,
 	tel telemetry.Telemetry,
+	controllerByAddress func(string) Controller,
 ) []*router.Routing {
 	// Shared by the app and adapter routes so cmd.thing.delete cannot interleave with
 	// cmd.config.extended_set rewriting the selection it reads.
@@ -32,8 +43,13 @@ func New(
 	)
 
 	return router.Combine(
+		[]*router.Routing{router.NewRouting(bindCommand(adapter, controllerByAddress, true), router.ForService(chargepoint.Chargepoint))},
 		bootstrap.DefaultRoute(fimptype.EaseeService, func() any { return cfgSrv.PublicConfig() }, tel),
 		[]*router.Routing{
+			cliffConfig.RouteCmdConfigGetInt(fimptype.EaseeService, "initial_charging_current", cfgSrv.InitialChargingCurrent),
+			cliffConfig.RouteCmdConfigSetInt(fimptype.EaseeService, "initial_charging_current", cfgSrv.SetInitialChargingCurrent),
+			cliffConfig.RouteCmdConfigGetInt(fimptype.EaseeService, "min_charging_current", cfgSrv.MinChargingCurrent),
+			cliffConfig.RouteCmdConfigSetInt(fimptype.EaseeService, "min_charging_current", cfgSrv.SetMinChargingCurrent),
 			cliffConfig.RouteCmdConfigGetDuration(fimptype.EaseeService, "polling_interval", cfgSrv.PollingInterval),
 			cliffConfig.RouteCmdConfigSetDuration(fimptype.EaseeService, "polling_interval", cfgSrv.SetPollingInterval),
 			cliffConfig.RouteCmdConfigGetDuration(fimptype.EaseeService, "current_wait_duration", cfgSrv.CurrentWaitDuration),
@@ -42,6 +58,8 @@ func New(
 			cliffConfig.RouteCmdConfigSetString(fimptype.EaseeService, "easee_base_url", cfgSrv.SetEaseeBaseURL),
 			cliffConfig.RouteCmdConfigGetFloat(fimptype.EaseeService, "slow_charging_current_in_amperes", cfgSrv.SlowChargingCurrentInAmperes),
 			cliffConfig.RouteCmdConfigSetFloat(fimptype.EaseeService, "slow_charging_current_in_amperes", cfgSrv.SetSlowChargingCurrentInAmperes),
+			cliffConfig.RouteCmdConfigGetBool(fimptype.EaseeService, "use_locked_3_phases", cfgSrv.UseLocked3Phases),
+			cliffConfig.RouteCmdConfigSetBool(fimptype.EaseeService, "use_locked_3_phases", cfgSrv.SetUseLocked3Phases),
 			cliffConfig.RouteCmdConfigGetDuration(fimptype.EaseeService, "http_timeout", cfgSrv.HTTPTimeout),
 			cliffConfig.RouteCmdConfigSetDuration(fimptype.EaseeService, "http_timeout", cfgSrv.SetHTTPTimeout),
 			cliffConfig.RouteCmdConfigGetString(fimptype.EaseeService, "signalr_base_url", cfgSrv.SignalRBaseURL),
@@ -68,5 +86,27 @@ func New(
 		app.RouteApp(fimptype.EaseeService, appLifecycle, cfgSrv, config.Factory, locker, application, nil),
 		cliffAdapter.RouteAdapter(adapter, cliffAdapter.WithSelection(devices, locker)),
 		thing.RouteCarCharger(adapter),
+		[]*router.Routing{router.NewRouting(bindCommand(adapter, controllerByAddress, false), router.ForService(chargepoint.Chargepoint))},
 	)
+}
+
+// bindCommand runs first and last on every chargepoint message, so a write the controller defers knows the command
+// to answer if Easee refuses it later.
+// Report requests are not bound; they still wait for the chargepoint service's lock, held during a command's controller
+// call.
+func bindCommand(ad cliffAdapter.Adapter, controllerByAddress func(string) Controller, bind bool) router.MessageHandlerFn {
+	return func(message *fimpgo.Message) *fimpgo.Message {
+		t := ad.ThingByTopic(message.Topic)
+		if t == nil || strings.HasSuffix(message.Payload.Interface, ".get_report") {
+			return nil
+		}
+
+		if ctrl := controllerByAddress(t.Address()); ctrl != nil && bind {
+			ctrl.Bind(message)
+		} else if ctrl != nil {
+			ctrl.Unbind(message)
+		}
+
+		return nil
+	}
 }

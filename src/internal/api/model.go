@@ -17,7 +17,8 @@ type maxCurrentBody struct {
 }
 
 type dynamicCurrentBody struct {
-	DynamicChargerCurrent float64 `json:"dynamicChargerCurrent"`
+	Amps    int `json:"amps"`
+	Minutes int `json:"minutes"`
 }
 
 type cableLockStateBody struct {

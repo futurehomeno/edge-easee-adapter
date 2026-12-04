@@ -7,13 +7,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/futurehomeno/cliffhanger/adapter/service/alarm"
 	"github.com/futurehomeno/cliffhanger/adapter/service/chargepoint"
 	"github.com/futurehomeno/cliffhanger/adapter/service/numericmeter"
 	"github.com/futurehomeno/cliffhanger/adapter/service/parameters"
+	"github.com/futurehomeno/cliffhanger/router"
 	"github.com/futurehomeno/cliffhanger/types"
+	"github.com/futurehomeno/fimpgo"
+	"github.com/futurehomeno/fimpgo/fimptype"
 	"github.com/michalkurzeja/go-clock"
 	log "github.com/sirupsen/logrus"
 
@@ -27,7 +31,7 @@ import (
 
 const maxCurrentValue = 32
 
-// resyncDelay gives the charger time to act on a start or stop, well inside energy-guard's 60s wait.
+// resyncDelay gives the charger time to act on a command, well inside energy-guard's 60s wait.
 const resyncDelay = 15 * time.Second
 
 var extendedReportMapping = map[numericmeter.Value]func(cache.Cache) (float64, time.Time){
@@ -49,7 +53,11 @@ type Controller interface {
 	numericmeter.ExtendedReporter
 	alarm.Reporter
 	UpdateState(chargerID string, state *State) error
+	EndSession(unplugged bool)
 	Teardown()
+	// Bind makes request the command a deferred write answers when Easee refuses it later; Unbind ends it.
+	Bind(request *fimpgo.Message)
+	Unbind(request *fimpgo.Message)
 }
 
 func NewController(
@@ -60,6 +68,7 @@ func NewController(
 	cfgService *config.Service,
 	sessionStorage db.ChargingSessionStorage,
 	persistedPhase func() types.PhaseMode,
+	publish func(*fimpgo.Address, *fimpgo.FimpMessage) error,
 ) Controller {
 	return &controller{
 		client:         client,
@@ -69,6 +78,7 @@ func NewController(
 		chargerID:      chargerID,
 		sessionStorage: sessionStorage,
 		persistedPhase: persistedPhase,
+		publish:        publish,
 	}
 }
 
@@ -80,6 +90,18 @@ type controller struct {
 	chargerID      string
 	sessionStorage db.ChargingSessionStorage
 	persistedPhase func() types.PhaseMode
+	publish        func(*fimpgo.Address, *fimpgo.FimpMessage) error
+	// bound serialises the commands of one charger from Bind to Unbind; request is guarded by pace.
+	bound   sync.Mutex
+	request *fimpgo.Message
+	// Guarded by pace.
+	clamp [2]int
+	// When the running session was started in slow mode; zero when it was not. Guarded by pace, like clamp.
+	slowSince time.Time
+	// The last phase mode Easee accepted and when. It only vetoes skipping a target the cache
+	// already holds; the cache stays the only record of the charger's mode.
+	sentPhase   int
+	sentPhaseAt time.Time
 
 	// Easee ignores a dynamic-current write that reaches the charger within ~20s of the
 	// previous one, or of a stop, although the cloud accepts it. Every such write goes through
@@ -103,8 +125,14 @@ type controller struct {
 	// is past the point clearing pending can stop it, so Teardown waits this out instead to keep
 	// its "nothing more will reach the charger" guarantee true for a send already in progress.
 	inFlight sync.WaitGroup
-	// stopResync cancels the re-sync armed by the last start or stop, guarded by pace.
+	// stopResync cancels the pending re-sync and resyncAt is when it runs, both guarded by pace.
 	stopResync func() bool
+	resyncAt   time.Time
+	// offeredPause marks a pause made for a sub-minimum offered current, which the next valid one resumes. Atomic: a
+	// session end clears it from the observation path.
+	offeredPause atomic.Bool
+	// sessionEnds counts session ends, so a command running across one does not put back what the end forgot.
+	sessionEnds atomic.Uint64
 	// closed is set by Teardown. The router runs messages concurrently, so a command for the
 	// deleted charger can still arrive; it must not be sent, nor Add to inFlight under its Wait.
 	closed bool
@@ -114,6 +142,7 @@ type chargerCommand struct {
 	stop    bool
 	start   bool
 	current int
+	request *fimpgo.Message
 }
 
 func (c chargerCommand) String() string {
@@ -143,6 +172,22 @@ func (c *controller) dispatchPair(cmd chargerCommand, follow *chargerCommand) (b
 		c.pace.Unlock()
 
 		return false, errors.New("charger removed")
+	}
+
+	// Checked again in one step with taking the channel, so a user stop landing after the caller's check wins. A start
+	// clears it first.
+	if !cmd.stop {
+		if stopped, err := c.userStopped(); err != nil || stopped {
+			c.pace.Unlock()
+
+			return false, err
+		}
+	}
+
+	// The only pair is a phase-mode bounce, best effort like its pause failing at once, and the phase-lock re-send
+	// bounces from the observation path while another command may be bound: it answers no command.
+	if follow == nil {
+		cmd.request = c.request
 	}
 
 	if c.pending != nil {
@@ -202,6 +247,46 @@ func (c *controller) dispatchPair(cmd chargerCommand, follow *chargerCommand) (b
 func (c *controller) Teardown() {
 	c.pace.Lock()
 
+	c.dropPending()
+
+	if c.stopResync != nil {
+		c.stopResync()
+	}
+
+	c.closed = true
+
+	c.pace.Unlock()
+
+	c.inFlight.Wait()
+}
+
+// EndSession forgets the adapter's own pause and the slow start at every session end, even when a waiting write puts a
+// current back into the cache afterwards. An unplugged car also drops a write or phase bounce still waiting in the
+// channel: sent later, it would put the finished session's current back into the cache. A charger that is only offline
+// or completed keeps the car, so the hub's last command, a cut or a bounce's resume, still goes out.
+func (c *controller) EndSession(unplugged bool) {
+	c.offeredPause.Store(false)
+
+	c.pace.Lock()
+	defer c.pace.Unlock()
+
+	c.slowSince = time.Time{}
+	// Counted after the clears: a command that reads the new count has seen them.
+	c.sessionEnds.Add(1)
+
+	if !unplugged {
+		return
+	}
+
+	if c.pending != nil {
+		log.Infof("[%s] Car unplugged, %s dropped", c.chargerID, c.pending)
+	}
+
+	c.dropPending()
+}
+
+// dropPending empties the channel's slot; the caller holds pace.
+func (c *controller) dropPending() {
 	if c.stopTimer != nil {
 		c.stopTimer()
 		c.stopTimer = nil
@@ -209,19 +294,6 @@ func (c *controller) Teardown() {
 
 	c.pending = nil
 	c.followUp = nil
-	c.closed = true
-
-	c.pace.Unlock()
-
-	c.inFlight.Wait()
-
-	// After the wait: an in-flight start or stop arms its re-sync only once Easee answers.
-	c.pace.Lock()
-	defer c.pace.Unlock()
-
-	if c.stopResync != nil {
-		c.stopResync()
-	}
 }
 
 // clearFollowUp drops a pair's second half when the first never reached Easee. Armed before the
@@ -232,17 +304,9 @@ func (c *controller) clearFollowUp(follow *chargerCommand) {
 	c.pace.Lock()
 	defer c.pace.Unlock()
 
-	if c.pending != follow {
-		return
+	if c.pending == follow {
+		c.dropPending()
 	}
-
-	if c.stopTimer != nil {
-		c.stopTimer()
-		c.stopTimer = nil
-	}
-
-	c.pending = nil
-	c.followUp = nil
 }
 
 // pendingDiffers reports whether the slot holds a current this write would supersede.
@@ -260,19 +324,46 @@ func (c *controller) pendingDiffers(current int) bool {
 	return c.pending != nil && (c.pending.stop || c.pending.current != current)
 }
 
-func (c *controller) clampToMax(current int) int {
+// forgetEndedSlowSession drops the memory of a slow start once its session has ended: the end
+// clears the cached current, later than the start. A slow start still waiting in the channel or
+// being sent has not written the cached current, so its time is older than the start, unless the
+// previous session's end lands meanwhile (issue 39).
+func (c *controller) forgetEndedSlowSession() time.Time {
+	c.pace.Lock()
+	defer c.pace.Unlock()
+
+	if requested, at := c.cache.RequestedOfferedCurrent(); requested <= 0 && at.After(c.slowSince) {
+		c.slowSince = time.Time{}
+	}
+
+	return c.slowSince
+}
+
+func (c *controller) clampToMax(current int, requested bool) int {
 	limit, _ := c.cache.MaxCurrent()
 	if limit == 0 {
 		limit = maxCurrentValue
 	}
 
-	if current > limit {
-		log.Warnf("[%s] Clamp offered current %dA to max %dA", c.chargerID, current, limit)
-
-		return limit
+	if !requested {
+		return min(current, limit)
 	}
 
-	return current
+	c.pace.Lock()
+	defer c.pace.Unlock()
+
+	if current <= limit {
+		c.clamp = [2]int{}
+
+		return current
+	}
+
+	if clamp := [2]int{current, limit}; clamp != c.clamp {
+		c.clamp = clamp
+		log.Warnf("[%s] Clamp offered current %dA to max %dA", c.chargerID, current, limit)
+	}
+
+	return limit
 }
 
 // send releases the inFlight slot its caller took under pace.
@@ -281,29 +372,40 @@ func (c *controller) send(cmd chargerCommand) error {
 
 	var err error
 
+	// Stamped when the write leaves, so a session end cleared while Easee answers stays the newer value.
+	at := clock.Now()
+
 	if cmd.stop {
 		err = c.client.StopCharging(c.chargerID)
 	} else if err = c.client.UpdateDynamicCurrent(c.chargerID, float64(cmd.current)); err == nil {
-		c.cache.SetRequestedOfferedCurrent(cmd.current, clock.Now())
+		c.cache.SetRequestedOfferedCurrent(cmd.current, at)
 	}
 
 	if err == nil && (cmd.stop || cmd.start) {
-		c.scheduleResync()
+		c.scheduleResync(true)
 	}
 
 	return err
 }
 
-// scheduleResync re-reads the charger after a start or stop: Easee's stream can stop carrying
-// the state change the command causes (#178).
-func (c *controller) scheduleResync() {
+// scheduleResync re-reads the charger once it has had time to act on a command. Easee's stream can
+// stop carrying the state change a start or stop causes (#178), and Easee can accept a phase mode
+// the charger never applies: no echo follows, and only the replay puts the real mode back, without
+// which every repeat of that request is skipped. A phase mode does not postpone a pending re-sync:
+// phase sets are not paced, so a run of them would hold it back past energy guard's wait.
+func (c *controller) scheduleResync(postpone bool) {
 	c.pace.Lock()
 	defer c.pace.Unlock()
+
+	if c.closed || (!postpone && clock.Now().Before(c.resyncAt)) {
+		return
+	}
 
 	if c.stopResync != nil {
 		c.stopResync()
 	}
 
+	c.resyncAt = clock.Now().Add(resyncDelay)
 	c.stopResync = clock.AfterFunc(resyncDelay, func() { c.manager.Resync(c.chargerID) }).Stop
 }
 
@@ -331,13 +433,22 @@ func (c *controller) sendPending() {
 		c.stopTimer = clock.AfterFunc(c.cfgService.OfferedCurrentWaitTime(), c.sendPending).Stop
 	}
 
-	c.sentAt = clock.Now()
+	sentAt := clock.Now()
+	c.sentAt = sentAt
 	c.inFlight.Add(1)
 	c.pace.Unlock()
 
 	err := c.send(*cmd)
 	if err != nil {
-		log.Errorf("[%s] Deferred %s failed: %v", c.chargerID, cmd, err)
+		// A refused pause must not suppress the next one, unless a newer command, another pause or a bounce's resume,
+		// waits or was sent since: that one decides whether the charger is paused.
+		c.pace.Lock()
+		if cmd.stop && c.pending == nil && c.sentAt.Equal(sentAt) {
+			c.offeredPause.Store(false)
+		}
+		c.pace.Unlock()
+
+		c.answer(cmd, err)
 
 		// The pair's first half never reached Easee, so its promoted second half must not go
 		// out alone - the same cleanup the immediate-send path does.
@@ -351,6 +462,41 @@ func (c *controller) sendPending() {
 	// The echo often lands past CurrentWaitDuration; the next send cannot leave within the window anyway.
 	if !cmd.stop && !c.cache.WaitForOfferedCurrent(cmd.current, c.cfgService.OfferedCurrentWaitTime()) {
 		log.Warnf("[%s] Deferred %s was not echoed back by the charger", c.chargerID, cmd)
+	}
+}
+
+// answer sends the late error report to the command the deferred write came from; the report logs it.
+func (c *controller) answer(cmd *chargerCommand, err error) {
+	if cmd.request == nil {
+		log.Errorf("[%s] Deferred %s failed: %v", c.chargerID, cmd, err)
+
+		return
+	}
+
+	report := router.NewErrorReport(cmd.request, fmt.Errorf("deferred %s: %w", cmd, err))
+	if report == nil {
+		return
+	}
+
+	if pubErr := c.publish(report.Addr, report.Payload); pubErr != nil {
+		log.Errorf("[%s] Publish error report err: %v", c.chargerID, pubErr)
+	}
+}
+
+func (c *controller) Bind(request *fimpgo.Message) {
+	c.bound.Lock()
+	c.pace.Lock()
+	c.request = request
+	c.pace.Unlock()
+}
+
+func (c *controller) Unbind(request *fimpgo.Message) {
+	c.pace.Lock()
+	defer c.pace.Unlock()
+
+	if c.request == request {
+		c.request = nil
+		c.bound.Unlock()
 	}
 }
 
@@ -446,7 +592,7 @@ func (c *controller) ChargepointPhaseModeReport() (types.PhaseMode, error) {
 	// read as auto - a single leg would let energy guard load the other two.
 	unset := state.PhaseMode == 0
 	if unset {
-		modes = model.AdvertisedPhaseModes(state.GridType, state.Phases, c.persistedPhase())
+		modes = model.SettablePhaseModes(state.GridType, state.Phases)
 	}
 
 	if len(modes) > 0 {
@@ -458,7 +604,7 @@ func (c *controller) ChargepointPhaseModeReport() (types.PhaseMode, error) {
 		}
 
 		// The cache is empty after a restart; the persisted phase keeps the report on the
-		// same phase the inclusion report advertises.
+		// leg the charger last used.
 		if persisted := c.persistedPhase(); slices.Contains(modes, persisted) {
 			return persisted, nil
 		}
@@ -466,15 +612,8 @@ func (c *controller) ChargepointPhaseModeReport() (types.PhaseMode, error) {
 		return modes[0], nil
 	}
 
-	errMsg := "unable to map phase modes"
-
-	log.WithField("charger_id", c.chargerID).
-		WithField("grid_type", state.GridType).
-		WithField("phases", state.Phases).
-		WithField("internal_phase_mode", state.PhaseMode).
-		Error(errMsg)
-
-	return "", errors.New(errMsg)
+	return "", router.NewError(fimptype.ErrorCodeUnavailable, "unable to map phase modes", fmt.Errorf("charger_id=%s grid_type=%s phases=%d internal_phase_mode=%d",
+		c.chargerID, state.GridType, state.Phases, state.PhaseMode))
 }
 
 // requestStillHolds reports whether the charger is still set to the mode we asked for. A
@@ -489,7 +628,7 @@ func (c *controller) requestStillHolds(requested types.PhaseMode, requestedAt ti
 	gridType, _ := c.cache.GridType()
 	phases, _ := c.cache.Phases()
 
-	target, err := model.ToEaseePhaseMode(gridType, phases, requested)
+	target, err := model.ToEaseePhaseMode(gridType, phases, requested, c.lock3())
 
 	return err == nil && target == internal
 }
@@ -514,6 +653,16 @@ func (c *controller) outputPhaseStale(outputPhase types.PhaseMode, outputPhaseSe
 	return !c.charging()
 }
 
+func (c *controller) lock3() bool {
+	if !c.cfgService.UseLocked3Phases() {
+		return false
+	}
+
+	state, _ := c.cache.ChargerState()
+
+	return model.SessionInProgress(state)
+}
+
 func (c *controller) charging() bool {
 	state, _ := c.ChargepointStateReport()
 
@@ -528,7 +677,7 @@ func (c *controller) SetChargepointPhaseMode(mode types.PhaseMode) error {
 	gridType, _ := c.cache.GridType()
 	phases, _ := c.cache.Phases()
 
-	target, err := model.ToEaseePhaseMode(gridType, phases, mode)
+	target, err := model.ToEaseePhaseMode(gridType, phases, mode, c.lock3())
 	if err != nil {
 		return err
 	}
@@ -541,7 +690,12 @@ func (c *controller) SetChargepointPhaseMode(mode types.PhaseMode) error {
 	}
 
 	current, internalAt := c.cache.PhaseMode()
-	if target == current {
+
+	// An older echo, a replay or a change made elsewhere can move the cache off the last send
+	// while the charger may still apply it. Until the re-sync has replayed the real mode, only a
+	// repeat of that send is a no-op.
+	unsettled := target != c.sentPhase && clock.Now().Sub(c.sentPhaseAt) < resyncDelay
+	if target == current && !unsettled {
 		// Nothing to send: Easee stores "one phase", not a chosen leg. Skip the record only
 		// while a live observation says which leg is actually in use - the charger picks
 		// it, so a request outranking that observation would report a leg it is not on.
@@ -572,11 +726,26 @@ func (c *controller) SetChargepointPhaseMode(mode types.PhaseMode) error {
 		return err
 	}
 
+	c.sentPhase, c.sentPhaseAt = target, clock.Now()
+
+	// A request landing before the echo must see this target. The replaced observation's timestamp
+	// lets any newer observation still win, whatever the hub clock says.
+	c.cache.SetPhaseMode(target, internalAt)
+
 	_, outputPhaseSet := c.cache.OutputPhaseType()
 
 	c.cache.SetRequestedPhaseMode(c.legToRecord(mode, gridType, phases), c.recordAt(outputPhaseSet, internalAt))
 
-	return c.restartForPhaseMode(target)
+	// A power reading stamped at or after the disconnect still reads as charging.
+	if state, _ := c.cache.ChargerState(); c.charging() && state != chargepoint.StateDisconnected {
+		return c.restartForPhaseMode(target)
+	}
+
+	// Not for a bounce: its stop and resume re-sync once sent, and a re-sync armed here would run
+	// before a stop the window stored.
+	c.scheduleResync(false)
+
+	return nil
 }
 
 // recordAt stamps a record in the observation clock rather than the hub's: the request is only
@@ -598,9 +767,9 @@ func (c *controller) recordAt(outputPhaseSet, internalAt time.Time) time.Time {
 }
 
 // legToRecord substitutes the leg the charger is known to use for a single-phase request naming
-// a different one. An Easee cannot choose its leg, so the report must name it rather than echo
-// the request: the hub learns the charger is fixed only from that mismatch, and echoing leaves
-// it re-requesting a leg the charger will never use. Recorded rather than left unrecorded,
+// a different one. The charger picks its leg, not the hub, so the report must name it rather than
+// echo the request: the hub learns the leg only from that mismatch, and echoing leaves it
+// re-requesting a leg the charger is not on. Recorded rather than left unrecorded,
 // because the record is what outranks the other answers - a leftover three-phase request from
 // the previous balance tick, or the multi-phase leg of a running auto session, both of which
 // would otherwise reach the forced report instead. A leg persisted under another topology is no
@@ -613,8 +782,9 @@ func (c *controller) legToRecord(mode types.PhaseMode, gridType types.GridType, 
 	known := c.persistedPhase()
 
 	// The leg the charger is delivering on right now outranks the stored one, which lags it
-	// whenever a props republish failed: substituting the stale store there would name a leg
-	// the charger is demonstrably not on, and the hub would learn that as its fixed phase.
+	// until its queued write has run and for good when that write failed or was dropped:
+	// substituting the stale store there would name a leg the charger is demonstrably not on,
+	// and the hub would learn that as its fixed phase.
 	if outputPhase, outputPhaseSet := c.cache.OutputPhaseType(); outputPhase.EffectivePhasesCnt() == 1 &&
 		!c.outputPhaseStale(outputPhase, outputPhaseSet) && c.charging() {
 		known = outputPhase
@@ -635,15 +805,11 @@ func (c *controller) legToRecord(mode types.PhaseMode, gridType types.GridType, 
 // the resume cannot be lost against its own pause and the bounce never ends with the charger
 // paused.
 func (c *controller) restartForPhaseMode(target int) error {
-	state, err := c.ChargepointStateReport()
-	if err != nil {
-		log.Warnf("[%s] Phase mode set, but the charger state is unknown: %v", c.chargerID, err)
+	// The bounce's resume would lift a user stop Easee has not acted on yet.
+	if userStopped, err := c.userStopped(); err != nil || userStopped {
+		c.scheduleResync(false)
 
-		return nil
-	}
-
-	if state != chargepoint.StateCharging {
-		return nil
+		return err
 	}
 
 	// Read before the stop: the session-finished observation clears the cached value
@@ -668,10 +834,9 @@ func (c *controller) restartForPhaseMode(target int) error {
 		return fmt.Errorf("phase mode set to %d, but no current is known to resume at", target)
 	}
 
-	// Resumed at the session's own current rather than through StartChargepointCharging: a
-	// normal-mode start floors the current to initial_charging_current, which would silently
-	// raise a slow session - the mode is not recorded anywhere, so it cannot be restored.
-	if _, err := c.dispatchPair(chargerCommand{stop: true}, &chargerCommand{start: true, current: c.clampToMax(resume)}); err != nil {
+	// Resumed at the session's own current rather than through StartChargepointCharging, which
+	// knows no cached current after an adapter restart and would start at the max current.
+	if _, err := c.dispatchPair(chargerCommand{stop: true}, &chargerCommand{start: true, current: c.clampToMax(resume, false)}); err != nil {
 		log.Warnf("[%s] Phase mode set, but pausing to apply it failed: %v", c.chargerID, err)
 
 		return nil
@@ -686,7 +851,10 @@ func (c *controller) SetChargepointMaxCurrent(current int) error {
 		return err
 	}
 
-	c.cache.WaitForMaxCurrent(current, c.cfgService.CurrentWaitDuration())
+	wait := c.cfgService.CurrentWaitDuration()
+	if !c.cache.WaitForMaxCurrent(current, wait) {
+		log.Warnf("[%s] Max current %dA not echoed back within %s", c.chargerID, current, wait)
+	}
 
 	return nil
 }
@@ -701,10 +869,60 @@ func (c *controller) ChargepointMaxCurrentReport() (int, error) {
 	return current, nil
 }
 
+// SetChargepointOfferedCurrent pauses below min_charging_current. Easee resumes on any dynamic-current write, so the
+// resume of the adapter's own pause only bypasses the dedup, which would otherwise skip the pre-pause value, and under
+// a user stop the value is only kept for the next start.
 func (c *controller) SetChargepointOfferedCurrent(current int) error {
-	_, err := c.setOfferedCurrent(current, false)
+	c.forgetEndedSlowSession()
 
-	return err
+	userStopped, err := c.userStopped()
+	if err != nil {
+		return err
+	}
+
+	if userStopped {
+		c.cache.SetRequestedOfferedCurrent(current, clock.Now())
+
+		return nil
+	}
+
+	ends := c.sessionEnds.Load()
+
+	if current < c.cfgService.MinChargingCurrent() {
+		// Owned before the send: a value arriving during it must resume.
+		owned := c.offeredPause.Swap(true)
+		// A command waiting in the channel, a bounce's resume among them, would act after the pause: displace it.
+		if owned && !c.pendingDiffers(current) && cache.ReportedState(c.cache) != chargepoint.StateCharging {
+			return nil
+		}
+
+		if _, err := c.dispatch(chargerCommand{stop: true}); err != nil {
+			c.offeredPause.Store(owned && c.sessionEnds.Load() == ends)
+
+			return err
+		}
+
+		return nil
+	}
+
+	// Taken before the write: a pause arriving during it must stay set.
+	resume := c.offeredPause.Swap(false)
+
+	sent, confirmed, err := c.setOfferedCurrent(current, resume)
+	if err != nil {
+		if resume && c.sessionEnds.Load() == ends {
+			c.offeredPause.Store(true)
+		}
+
+		return err
+	}
+
+	// Info, not Warn: the echo often lands after CurrentWaitDuration.
+	if !confirmed {
+		log.Infof("[%s] Offered current %dA not echoed back within %s", c.chargerID, sent, c.cfgService.CurrentWaitDuration())
+	}
+
+	return nil
 }
 
 // setOfferedCurrent is the shared implementation behind SetChargepointOfferedCurrent and the
@@ -715,36 +933,62 @@ func (c *controller) SetChargepointOfferedCurrent(current int) error {
 // The bool reports whether the charger echoed the new current back over SignalR within
 // CurrentWaitDuration; a deferred write counts as confirmed, its echo is checked by the
 // deferred send. Callers that need to know the change actually landed check it.
-func (c *controller) setOfferedCurrent(current int, force bool) (bool, error) {
-	current = c.clampToMax(current)
+func (c *controller) setOfferedCurrent(current int, force bool) (int, bool, error) {
+	current = c.clampToMax(current, !force)
 
 	if !force && !c.pendingDiffers(current) {
 		lastValue, lastSet := c.cache.RequestedOfferedCurrent()
+		skip := current == lastValue
 
-		if clock.Since(lastSet) < c.cfgService.OfferedCurrentWaitTime() && current == lastValue {
-			return true, nil
+		// Past the window the echo decides: Easee clears the dynamic current when the charger reboots or is unplugged.
+		// A reboot during a stream outage shows only in the replay after the reconnect, so until then it is rewritten.
+		if skip && clock.Since(lastSet) >= c.cfgService.OfferedCurrentWaitTime() {
+			echo, _ := c.cache.OfferedCurrent()
+			skip = echo == current && c.checkConnection() == nil
+		}
+
+		if skip {
+			return current, true, nil
 		}
 	}
 
 	sent, err := c.dispatch(chargerCommand{start: force, current: current})
 	if err != nil {
-		return false, err
+		return current, false, err
 	}
 
 	if !sent {
-		return true, nil
+		return current, true, nil
 	}
 
-	return c.cache.WaitForOfferedCurrent(current, c.cfgService.CurrentWaitDuration()), nil
+	return current, c.cache.WaitForOfferedCurrent(current, c.cfgService.CurrentWaitDuration()), nil
 }
 
 func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSettings) error {
 	mode := strings.ToLower(settings.Mode)
 	slow := mode == model.ChargingModeSlow
 
+	// A start without a mode may be a load balancer resuming the session it paused, so it keeps
+	// the session's mode.
+	ends := c.sessionEnds.Load()
+	slowSince := c.forgetEndedSlowSession()
+
 	startCurrent, _ := c.cache.RequestedOfferedCurrent()
 
+	if mode != "" {
+		slowSince = time.Time{}
+
+		if slow {
+			slowSince = clock.Now()
+		}
+	}
+
 	switch {
+	case slowSince.IsZero() && (c.offeredPause.Load() || startCurrent > 0 && startCurrent < c.cfgService.MinChargingCurrent()):
+		startCurrent = max(c.cfgService.InitialChargingCurrent(), c.cfgService.MinChargingCurrent())
+	case startCurrent > 0 && startCurrent < c.cfgService.MinChargingCurrent():
+		// A slow session: exempt from the initial current only (issue 53).
+		startCurrent = c.cfgService.MinChargingCurrent()
 	case startCurrent <= 0:
 		// A cached offered current of 0 means "unknown" - either no load balancer ever set one, or
 		// the session-finished observation cleared it - so the charger starts at the user's max.
@@ -755,13 +999,9 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 		if startCurrent <= 0 {
 			startCurrent = maxCurrentValue
 		}
-	case mode == model.ChargingModeNormal:
-		// Only an explicit normal-mode start gets the floor. The mode is optional, so a start
-		// without one may be a load balancer resuming a session it paused, and the cached value
-		// the budget it balanced us to; raising that offers more than it allowed for a whole
-		// throttle window. Kept, it costs a user's bare start at most one balancer tick, or a
-		// set_current. Slow mode is exempt too: with no slow current configured the throttled
-		// cached value is the closest thing to what the user asked for.
+	case slowSince.IsZero() && !c.cache.SessionCharged():
+		// Some cars need the higher current to start; the balancer adjusts it afterwards. A resume keeps the current
+		// in force, so a balancer's resume does not start above its budget (issue 42).
 		startCurrent = max(startCurrent, c.cfgService.InitialChargingCurrent())
 	}
 
@@ -775,15 +1015,34 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 		return errors.New("invalid start current")
 	}
 
+	stoppedAt, err := c.sessionStorage.UserStop(c.chargerID)
+	if err != nil {
+		return err
+	}
+
+	if err := c.sessionStorage.SetUserStop(c.chargerID, time.Time{}); err != nil {
+		return err
+	}
+
+	startCurrent = c.clampToMax(startCurrent, false)
+
 	// resume charging request is not used because it clears dynamic current value.
 	// update current will resume charging. Bypass the dedup - if the user pressed Start
 	// within OfferedCurrentWaitTime of a Stop the cached value still matches startCurrent
 	// (cache is only cleared async via the SignalR session-finished observation), and
 	// dedup-suppressing the call would leave the charger stopped.
-	confirmed, err := c.setOfferedCurrent(startCurrent, true)
+	_, confirmed, err := c.setOfferedCurrent(startCurrent, true)
 	if err != nil {
-		return err
+		return errors.Join(err, c.sessionStorage.SetUserStop(c.chargerID, stoppedAt))
 	}
+
+	c.offeredPause.Store(false)
+
+	c.pace.Lock()
+	if c.sessionEnds.Load() == ends {
+		c.slowSince = slowSince
+	}
+	c.pace.Unlock()
 
 	// A paused charger can take well over CurrentWaitDuration to act on the resume, and waiting
 	// longer here would hold the service lock a stop or a lower current needs. Easee accepted
@@ -796,9 +1055,21 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 }
 
 func (c *controller) StopChargepointCharging() error {
+	c.offeredPause.Store(false)
+
+	if err := c.sessionStorage.SetUserStop(c.chargerID, clock.Now()); err != nil {
+		return err
+	}
+
 	_, err := c.dispatch(chargerCommand{stop: true})
 
 	return err
+}
+
+func (c *controller) userStopped() (bool, error) {
+	at, err := c.sessionStorage.UserStop(c.chargerID)
+
+	return !at.IsZero(), err
 }
 
 func (c *controller) ChargepointCurrentSessionReport() (*chargepoint.SessionReport, error) {
@@ -924,6 +1195,8 @@ func (c *controller) updateChargerConfigState(chargerID string, state *State) er
 			return fmt.Errorf("failed to fetch a charger config ID %s: %w", chargerID, err)
 		}
 
+		log.Warnf("[%s] Fetch charger config, stored topology kept: %v", chargerID, err)
+
 		return nil
 	}
 
@@ -941,6 +1214,7 @@ func (c *controller) updateChargerConfigState(chargerID string, state *State) er
 
 	state.GridType = gridType
 	state.Phases = phases
+	state.DetectedGridType = cfg.DetectedPowerGridType
 	state.PhaseMode = cfg.PhaseMode
 
 	return nil
@@ -953,6 +1227,8 @@ func (c *controller) updateChargerSiteState(chargerID string, state *State) erro
 			return fmt.Errorf("failed to fetch a charger site info ID %s: %w", chargerID, err)
 		}
 
+		log.Warnf("[%s] Fetch charger site info, stored max current kept: %v", chargerID, err)
+
 		return nil
 	}
 
@@ -964,7 +1240,8 @@ func (c *controller) updateChargerSiteState(chargerID string, state *State) erro
 func (c *controller) checkConnection() error {
 	connected, reason := c.manager.Connected(c.chargerID)
 	if !connected {
-		return fmt.Errorf("charger %s is not connected: %s", c.chargerID, reason)
+		return router.NewError(fimptype.ErrorCodeUnavailable, "charger is not connected to Easee",
+			fmt.Errorf("charger %s: %s", c.chargerID, reason))
 	}
 
 	return nil
