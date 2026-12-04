@@ -50,9 +50,9 @@ A start in a slow session, in mode `slow` or without a mode keeping a slow sessi
 to `min_charging_current` when the current chosen above is below it, a value kept under a user stop
 for example, and never to `initial_charging_current` (issue 53): below the minimum the adapter
 pauses, so it does not start there either.
-Slow mode SHALL be exempt from the initial charging current and SHALL instead use
-`slowChargingCurrentInAmperes` when that is greater than zero, rounded to the nearest ampere and
-not raised to the minimum. A resulting current of zero SHALL fail with `invalid start current`. A
+Slow mode SHALL be exempt from the initial charging current. A start in mode `slow` SHALL use
+`slowChargingCurrentInAmperes` when that is greater than zero, rounded to the nearest ampere; this
+configured value takes precedence over the raise above and SHALL NOT be raised to the minimum. A resulting current of zero SHALL fail with `invalid start current`. A
 start Easee accepts SHALL succeed even when the charger does not echo it back within the current wait
 duration; the miss SHALL be logged at info. A paused charger can take well over that wait to act on the resume, and waiting
 longer would hold the chargepoint service lock that a stop or a lower current needs. The state report
