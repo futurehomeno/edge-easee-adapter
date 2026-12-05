@@ -1,0 +1,4 @@
+- [x] Failing tests: storage marks and ends the stop by state, the handler ends it on unplug or on charging after a stopped state, the controller marks a stop made on a stopped charger
+- [x] Storage, handler and controller changes
+- [x] Spec delta, close issues 70 and 71, open issue 73
+- [ ] `make test`, lint, PR

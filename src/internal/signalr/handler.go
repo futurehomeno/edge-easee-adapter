@@ -443,6 +443,29 @@ func (h *observationsHandler) trackSession(state model.ChargerState, fresh bool,
 	}
 }
 
+// followUserStop goes by the order observations arrive in, never by their time: the hub clock can run minutes off.
+// A change into charging ends the stop only once a stopped state showed that Easee acted on it.
+func (h *observationsHandler) followUserStop(state model.ChargerState, changed bool) {
+	if h.sessionStorage == nil {
+		return
+	}
+
+	var err error
+
+	switch fimpState := state.ToFimpState(); {
+	case state == model.ChargerStateDisconnected:
+		err = h.sessionStorage.EndUserStop(h.chargerID, true)
+	case changed && fimpState == chargepoint.StateCharging:
+		err = h.sessionStorage.EndUserStop(h.chargerID, false)
+	case model.IsStoppedState(fimpState):
+		err = h.sessionStorage.ActUserStop(h.chargerID)
+	}
+
+	if err != nil {
+		log.Errorf("[%s] Following the user stop failed: %v", h.chargerID, err)
+	}
+}
+
 func (h *observationsHandler) handleChargerState(observation model.Observation) error {
 	val, err := observation.IntValue()
 	if err != nil {
@@ -467,12 +490,7 @@ func (h *observationsHandler) handleChargerState(observation model.Observation) 
 
 	h.trackSession(state, changed || observation.Timestamp.After(prevAt), observation.Timestamp)
 
-	ended := state == model.ChargerStateDisconnected || (changed && state.ToFimpState() == chargepoint.StateCharging)
-	if ended && h.sessionStorage != nil {
-		if err := h.sessionStorage.EndUserStop(h.chargerID, observation.Timestamp); err != nil {
-			log.Errorf("[%s] Ending the user stop failed: %v", h.chargerID, err)
-		}
-	}
+	h.followUserStop(state, changed)
 
 	chargepointSrv, err := getChargepointService(h.thing)
 	if err != nil {

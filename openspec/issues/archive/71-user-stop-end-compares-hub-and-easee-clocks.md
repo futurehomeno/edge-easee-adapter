@@ -17,3 +17,8 @@ Stamp the stop on the observation clock (the latest cached charger-state time), 
 over NTP, so how often does a hub run minutes off?
 
 Found by /code-review on PR #222.
+
+## Resolved
+
+Change `user-stop-clock-free`: no time is compared. A stop ends on disconnected, or on a change into charging once a
+stopped state showed that Easee acted on it (the operator, 2026-12-05).

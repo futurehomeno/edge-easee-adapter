@@ -14,9 +14,20 @@ import (
 )
 
 const (
-	bucketNamePrefix = "charging-sessions:"
-	userStopBucket   = "user-stop"
+	bucketNamePrefix    = "charging-sessions:"
+	userStopBucket      = "user-stop"
+	userStopActedBucket = "user-stop-acted"
 )
+
+// UserStop is the user's stop of a charger. At is the hub time of the stop, kept only to mark it: the hub clock can
+// run minutes off Easee's, so it is never compared with an observation.
+type UserStop struct {
+	At time.Time
+	// Acted: a stopped charger state was seen after the stop, so a change into charging is the user's resume.
+	Acted bool
+}
+
+func (s UserStop) On() bool { return !s.At.IsZero() }
 
 // ChargingSessionStorage stores charging sessions per charger.
 type ChargingSessionStorage interface {
@@ -28,11 +39,13 @@ type ChargingSessionStorage interface {
 	RegisterSessionStop(chargerID string, session model.StopChargingSession) error
 	// LatestSessionsByChargerID returns the latest and the previous session.
 	LatestSessionsByChargerID(chargerID string) (ChargingSessions, error)
-	// SetUserStop records when the user stopped the charger; a zero time clears it.
-	SetUserStop(chargerID string, at time.Time) error
-	UserStop(chargerID string) (time.Time, error)
-	// EndUserStop clears a user stop made before at: Easee had not acted on a later one yet.
-	EndUserStop(chargerID string, at time.Time) error
+	// SetUserStop records the user's stop; a zero one clears it.
+	SetUserStop(chargerID string, stop UserStop) error
+	UserStop(chargerID string) (UserStop, error)
+	// ActUserStop marks that Easee has acted on the user's stop.
+	ActUserStop(chargerID string) error
+	// EndUserStop clears the user's stop when the car was unplugged or Easee has acted on it.
+	EndUserStop(chargerID string, unplugged bool) error
 }
 
 type sessionStorage struct {
@@ -154,31 +167,58 @@ func (s *sessionStorage) LatestSessionsByChargerID(chargerID string) (ChargingSe
 	return sessions, nil
 }
 
-func (s *sessionStorage) SetUserStop(chargerID string, at time.Time) error {
+func (s *sessionStorage) SetUserStop(chargerID string, stop UserStop) error {
 	s.userStop.Lock()
 	defer s.userStop.Unlock()
 
-	return s.db.Set(userStopBucket, chargerID, at)
+	return s.setUserStop(chargerID, stop)
 }
 
-func (s *sessionStorage) UserStop(chargerID string) (time.Time, error) {
-	var at time.Time
-
-	_, err := s.db.Get(userStopBucket, chargerID, &at)
-
-	return at, err
-}
-
-func (s *sessionStorage) EndUserStop(chargerID string, at time.Time) error {
-	s.userStop.Lock()
-	defer s.userStop.Unlock()
-
-	stoppedAt, err := s.UserStop(chargerID)
-	if err != nil || stoppedAt.IsZero() || !at.After(stoppedAt) {
+// The stop keeps the bucket of 3.4.2-3.4.4, which held only its time.
+func (s *sessionStorage) setUserStop(chargerID string, stop UserStop) error {
+	if err := s.db.Set(userStopActedBucket, chargerID, stop.Acted); err != nil {
 		return err
 	}
 
-	return s.db.Set(userStopBucket, chargerID, time.Time{})
+	return s.db.Set(userStopBucket, chargerID, stop.At)
+}
+
+func (s *sessionStorage) UserStop(chargerID string) (UserStop, error) {
+	var stop UserStop
+
+	if _, err := s.db.Get(userStopBucket, chargerID, &stop.At); err != nil {
+		return stop, err
+	}
+
+	_, err := s.db.Get(userStopActedBucket, chargerID, &stop.Acted)
+
+	return stop, err
+}
+
+func (s *sessionStorage) ActUserStop(chargerID string) error {
+	s.userStop.Lock()
+	defer s.userStop.Unlock()
+
+	stop, err := s.UserStop(chargerID)
+	if err != nil || !stop.On() || stop.Acted {
+		return err
+	}
+
+	stop.Acted = true
+
+	return s.setUserStop(chargerID, stop)
+}
+
+func (s *sessionStorage) EndUserStop(chargerID string, unplugged bool) error {
+	s.userStop.Lock()
+	defer s.userStop.Unlock()
+
+	stop, err := s.UserStop(chargerID)
+	if err != nil || !stop.On() || !unplugged && !stop.Acted {
+		return err
+	}
+
+	return s.setUserStop(chargerID, UserStop{})
 }
 
 func (s *sessionStorage) bucketName(chargerID string) string {

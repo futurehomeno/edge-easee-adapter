@@ -20,3 +20,8 @@ Roll the stop back when Easee refused it (4xx/5xx) but keep it on a timeout? Or 
 higher) while the charger is still seen charging under a user stop?
 
 Found by /code-review on PR #222.
+
+## Closed: won't fix
+
+The operator, 2026-12-05: a stop holds once it is stopped, and the cached charging state can be stale, so sending
+currents because the charger is still "seen charging" would break the stop.
