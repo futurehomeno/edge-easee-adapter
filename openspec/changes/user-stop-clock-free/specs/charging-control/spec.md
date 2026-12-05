@@ -18,7 +18,8 @@ The mark SHALL also end on a charger state observation handled after the stop th
 unplugged), or a change into charging (started from the Easee app, for example) once Easee has acted on the stop.
 Easee has acted on it when a stopped state (ready_to_charge, finished or suspended_by_ev) was handled after the stop,
 or was the reported state when the stop was made. The hub clock and Easee's observation time SHALL NOT be compared:
-the hub clock can run minutes off. Every other state SHALL keep the mark.
+the hub clock can run minutes off. A stop made while the observation is being handled SHALL hold, whatever the
+state. Every other state SHALL keep the mark.
 
 #### Scenario: a value after a user stop
 - **WHEN** `cmd.charge.stop` was sent and `cmd.current_session.set_current` arrives with a value at or above the

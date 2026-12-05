@@ -2359,6 +2359,60 @@ func TestObservationsHandler_ChargerStateAfterTheStopEndsAUserStop(t *testing.T)
 	}
 }
 
+// stopMeanwhile lands a newer stop just before the handler ends the older one.
+type stopMeanwhile struct {
+	db.ChargingSessionStorage
+	newer db.UserStop
+}
+
+func (s stopMeanwhile) EndUserStop(chargerID string, at time.Time, unplugged bool) error {
+	if err := s.SetUserStop(chargerID, s.newer); err != nil {
+		return err
+	}
+
+	return s.ChargingSessionStorage.EndUserStop(chargerID, at, unplugged)
+}
+
+func TestObservationsHandler_AStopMadeWhileAnObservationEndsTheOlderOneHolds(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []model.ChargerState{model.ChargerStateDisconnected, model.ChargerStateCharging} {
+		t.Run(state.Str(), func(t *testing.T) {
+			t.Parallel()
+
+			fileDB, err := database.NewDatabase(t.TempDir())
+			require.NoError(t, err)
+
+			storage := stopMeanwhile{
+				ChargingSessionStorage: db.NewSessionStorage(fileDB),
+				newer:                  db.UserStop{At: time.Now().Add(time.Hour), Acted: true},
+			}
+			require.NoError(t, storage.SetUserStop(testChargerID, db.UserStop{At: time.Now(), Acted: true}))
+
+			c := cache.NewCache(testChargerID)
+			c.SetChargerState(chargepoint.StateReadyToCharge, time.Now().Add(-time.Hour))
+
+			srv := mockedchargepoint.NewService(t)
+			srv.On("Name").Return(chargepoint.Chargepoint).Maybe()
+			srv.On("SendStateReport", false).Return(true, nil).Maybe()
+
+			handler, err := signalr.NewObservationsHandler(&phaseThing{srv: srv}, c, nil, storage, testChargerID, nil, nil)
+			require.NoError(t, err)
+
+			require.NoError(t, handler.HandleObservation(model.Observation{
+				ID: model.ChargerOPState, ChargerID: testChargerID, DataType: model.ObservationDataTypeInteger,
+				Timestamp: time.Now(), Value: strconv.Itoa(int(state)),
+			}))
+			flushReports(t, handler)
+
+			stop, err := storage.UserStop(testChargerID)
+			require.NoError(t, err)
+			assert.True(t, storage.newer.At.Equal(stop.At), "the newer stop was lost")
+			assert.True(t, stop.Acted)
+		})
+	}
+}
+
 func TestObservationsHandler_ChargerStateTellsWhetherTheSessionCharged(t *testing.T) {
 	t.Parallel()
 

@@ -44,8 +44,9 @@ type ChargingSessionStorage interface {
 	UserStop(chargerID string) (UserStop, error)
 	// ActUserStop marks that Easee has acted on the user's stop.
 	ActUserStop(chargerID string) error
-	// EndUserStop clears the user's stop when the car was unplugged or Easee has acted on it.
-	EndUserStop(chargerID string, unplugged bool) error
+	// EndUserStop clears the user's stop made at, when the car was unplugged or Easee has acted on it: a later stop
+	// holds.
+	EndUserStop(chargerID string, at time.Time, unplugged bool) error
 }
 
 type sessionStorage struct {
@@ -209,12 +210,12 @@ func (s *sessionStorage) ActUserStop(chargerID string) error {
 	return s.setUserStop(chargerID, stop)
 }
 
-func (s *sessionStorage) EndUserStop(chargerID string, unplugged bool) error {
+func (s *sessionStorage) EndUserStop(chargerID string, at time.Time, unplugged bool) error {
 	s.userStop.Lock()
 	defer s.userStop.Unlock()
 
 	stop, err := s.UserStop(chargerID)
-	if err != nil || !stop.On() || !unplugged && !stop.Acted {
+	if err != nil || !stop.On() || !stop.At.Equal(at) || (!unplugged && !stop.Acted) {
 		return err
 	}
 

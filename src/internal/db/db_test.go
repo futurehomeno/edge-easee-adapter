@@ -84,24 +84,26 @@ func (suite *SessionStorageSuite) TestUserStop_RoundTrip() {
 }
 
 func (suite *SessionStorageSuite) TestEndUserStop_ChargingEndsOnlyAnActedStop() {
-	suite.Require().NoError(suite.storage.SetUserStop(suite.chargerID, db.UserStop{At: time.Now()}))
+	at := time.Now()
+	suite.Require().NoError(suite.storage.SetUserStop(suite.chargerID, db.UserStop{At: at}))
 
-	suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, false))
+	suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, at, false))
 	stop, err := suite.storage.UserStop(suite.chargerID)
 	suite.Require().NoError(err)
 	suite.True(stop.On())
 
 	suite.Require().NoError(suite.storage.ActUserStop(suite.chargerID))
-	suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, false))
+	suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, at, false))
 	stop, err = suite.storage.UserStop(suite.chargerID)
 	suite.Require().NoError(err)
 	suite.False(stop.On())
 }
 
 func (suite *SessionStorageSuite) TestEndUserStop_UnpluggedEndsAnyStop() {
-	suite.Require().NoError(suite.storage.SetUserStop(suite.chargerID, db.UserStop{At: time.Now()}))
+	at := time.Now()
+	suite.Require().NoError(suite.storage.SetUserStop(suite.chargerID, db.UserStop{At: at}))
 
-	suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, true))
+	suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, at, true))
 	stop, err := suite.storage.UserStop(suite.chargerID)
 	suite.Require().NoError(err)
 	suite.False(stop.On())
@@ -130,19 +132,21 @@ func (suite *SessionStorageSuite) TestUserStop_LoadsAStopStoredByAnOlderVersion(
 // A stop made while an older one is being ended must hold.
 func (suite *SessionStorageSuite) TestEndUserStop_KeepsAStopMadeMeanwhile() {
 	for i := range 200 {
-		suite.Require().NoError(suite.storage.SetUserStop(suite.chargerID, db.UserStop{At: time.Now(), Acted: true}))
+		older := db.UserStop{At: time.Now(), Acted: true}
+		suite.Require().NoError(suite.storage.SetUserStop(suite.chargerID, older))
 
-		newer := db.UserStop{At: time.Now().Add(time.Duration(i+1) * time.Second)}
+		newer := db.UserStop{At: older.At.Add(time.Duration(i+1) * time.Second), Acted: i%2 == 0}
 		done := make(chan error, 1)
 
 		go func() { done <- suite.storage.SetUserStop(suite.chargerID, newer) }()
 
-		suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, false))
+		suite.Require().NoError(suite.storage.EndUserStop(suite.chargerID, older.At, i%4 < 2))
 		suite.Require().NoError(<-done)
 
 		stop, err := suite.storage.UserStop(suite.chargerID)
 		suite.Require().NoError(err)
-		suite.Require().True(stop.On(), "round %d: the newer stop was lost", i)
+		suite.Require().True(newer.At.Equal(stop.At), "round %d: the newer stop was lost", i)
+		suite.Require().Equal(newer.Acted, stop.Acted, "round %d", i)
 	}
 }
 
