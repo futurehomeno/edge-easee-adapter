@@ -334,7 +334,7 @@ func (a *application) Login(credentials *cliffApp.LoginCredentials) error {
 			a.lifecycle.MarkNotConfigured()
 		}
 
-		return fmt.Errorf("failed to login as '%s': %w", credentials.Username, err)
+		return fmt.Errorf("failed to login: %w", err)
 	}
 
 	// After auth.Login, not before: a concurrent manifest may cache the old account's chargers while it runs.
