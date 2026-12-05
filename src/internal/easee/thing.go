@@ -3,6 +3,7 @@ package easee
 import (
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/futurehomeno/cliffhanger/adapter"
@@ -12,6 +13,7 @@ import (
 	"github.com/futurehomeno/cliffhanger/adapter/service/numericmeter"
 	"github.com/futurehomeno/cliffhanger/adapter/service/parameters"
 	"github.com/futurehomeno/cliffhanger/types"
+	"github.com/futurehomeno/fimpgo"
 	"github.com/futurehomeno/fimpgo/fimptype"
 	log "github.com/sirupsen/logrus"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/futurehomeno/edge-easee-adapter/internal/config"
 	"github.com/futurehomeno/edge-easee-adapter/internal/db"
 	"github.com/futurehomeno/edge-easee-adapter/internal/model"
+	"github.com/futurehomeno/edge-easee-adapter/internal/routing"
 	"github.com/futurehomeno/edge-easee-adapter/internal/signalr"
 )
 
@@ -36,6 +39,9 @@ type State struct {
 	PhaseMode           int             `json:"phaseMode"`
 	SupportedMaxCurrent int             `json:"supportedMaxCurrent"`
 	OutputPhase         types.PhaseMode `json:"outputPhase,omitempty"`
+	// Easee's raw type behind GridType and Phases: the TN 2-phase wirings share that pair but not
+	// their phase modes.
+	DetectedGridType model.GridType `json:"detectedGridType,omitempty"`
 }
 
 func (s *State) IsConfigUpdateNeeded() bool {
@@ -46,11 +52,13 @@ func (s *State) IsSiteUpdateNeeded() bool {
 	return s.SupportedMaxCurrent == 0
 }
 
-type thingFactory struct {
+type ThingFactory struct {
 	client         api.Client
 	cfgService     *config.Service
 	signalRManager signalr.Manager
 	sessionStorage db.ChargingSessionStorage
+	publish        func(*fimpgo.Address, *fimpgo.FimpMessage) error
+	controllers    sync.Map
 }
 
 func NewThingFactory(
@@ -58,16 +66,18 @@ func NewThingFactory(
 	cfgService *config.Service,
 	signalRManager signalr.Manager,
 	sessionStorage db.ChargingSessionStorage,
-) adapter.ThingFactory {
-	return &thingFactory{
+	publish func(*fimpgo.Address, *fimpgo.FimpMessage) error,
+) *ThingFactory {
+	return &ThingFactory{
 		client:         client,
 		cfgService:     cfgService,
 		signalRManager: signalRManager,
 		sessionStorage: sessionStorage,
+		publish:        publish,
 	}
 }
 
-func (t *thingFactory) Create(ad adapter.Adapter, publisher adapter.Publisher, thingState adapter.ThingState) (adapter.Thing, error) {
+func (t *ThingFactory) Create(ad adapter.Adapter, publisher adapter.Publisher, thingState adapter.ThingState) (adapter.Thing, error) {
 	info := &Info{}
 
 	if err := thingState.Info(info); err != nil {
@@ -75,7 +85,8 @@ func (t *thingFactory) Create(ad adapter.Adapter, publisher adapter.Publisher, t
 	}
 
 	thingCache := cache.NewCache(info.ChargerID)
-	controller := NewController(t.signalRManager, t.client, info.ChargerID, thingCache, t.cfgService, t.sessionStorage, (&phaseStore{state: thingState}).OutputPhase)
+	controller := NewController(t.signalRManager, t.client, info.ChargerID, thingCache, t.cfgService, t.sessionStorage, (&phaseStore{state: thingState}).OutputPhase, t.publish)
+	t.controllers.Store(thingState.Address(), controller)
 
 	state := &State{}
 	if err := thingState.State(state); err != nil {
@@ -145,7 +156,17 @@ func (t *thingFactory) Create(ad adapter.Adapter, publisher adapter.Publisher, t
 	}, services...), nil
 }
 
-func (t *thingFactory) inclusionReport(info *Info, thingState adapter.ThingState, groups []string) *fimptype.ThingInclusionReport {
+// ControllerByAddress serves the routing, which binds commands to their charger.
+func (t *ThingFactory) ControllerByAddress(address string) routing.Controller {
+	c, _ := t.controllers.Load(address)
+	if ctrl, ok := c.(Controller); ok {
+		return ctrl
+	}
+
+	return nil
+}
+
+func (t *ThingFactory) inclusionReport(info *Info, thingState adapter.ThingState, groups []string) *fimptype.ThingInclusionReport {
 	return &fimptype.ThingInclusionReport{
 		Address:        thingState.Address(),
 		ProductHash:    "Easee - Easee - " + info.Product,
@@ -159,7 +180,7 @@ func (t *thingFactory) inclusionReport(info *Info, thingState adapter.ThingState
 	}
 }
 
-func (t *thingFactory) chargepointSpecification(ad adapter.Adapter, thingState adapter.ThingState, groups []string, state *State) *fimptype.Service {
+func (t *ThingFactory) chargepointSpecification(ad adapter.Adapter, thingState adapter.ThingState, groups []string, state *State) *fimptype.Service {
 	// sup_max_current must be *present* to keep the max-current interfaces: cliffhanger derives
 	// them from the property once, in NewService, so omitting it on a charger created without
 	// state drops cmd.max_current.set for the lifetime of the process. A present 0 is worse
@@ -187,7 +208,7 @@ func (t *thingFactory) chargepointSpecification(ad adapter.Adapter, thingState a
 		options = append(options, chargepoint.WithGridType(gridType))
 	}
 
-	if phaseModes := model.AdvertisedPhaseModes(state.GridType, state.Phases, state.OutputPhase); len(phaseModes) > 0 {
+	if phaseModes := model.SettablePhaseModesFor(state.DetectedGridType, state.GridType, state.Phases); len(phaseModes) > 0 {
 		options = append(options, chargepoint.WithSupportedPhaseModes(phaseModes...))
 	}
 
@@ -201,7 +222,7 @@ func (t *thingFactory) chargepointSpecification(ad adapter.Adapter, thingState a
 	)
 }
 
-func (t *thingFactory) supportedStates() []chargepoint.State {
+func (t *ThingFactory) supportedStates() []chargepoint.State {
 	var supportedStates []chargepoint.State
 
 	for _, s := range model.SupportedChargingStates() {
@@ -213,7 +234,7 @@ func (t *thingFactory) supportedStates() []chargepoint.State {
 	return supportedStates
 }
 
-func (t *thingFactory) meterElecSpecification(adapter adapter.Adapter, thingState adapter.ThingState, groups []string) *fimptype.Service {
+func (t *ThingFactory) meterElecSpecification(adapter adapter.Adapter, thingState adapter.ThingState, groups []string) *fimptype.Service {
 	return numericmeter.Specification(
 		numericmeter.MeterElec,
 		adapter.Name(),

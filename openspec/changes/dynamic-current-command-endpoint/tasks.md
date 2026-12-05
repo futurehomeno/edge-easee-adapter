@@ -1,0 +1,5 @@
+- [x] `TestClient_UpdateDynamicCurrent` expects `POST /api/chargers/XX12345/commands/set_dynamic_charger_current` with `{"amps":10,"minutes":0}`, success on 200 and on 202 (test first)
+- [x] `UpdateDynamicCurrent` posts the command body and accepts 200 and 202
+- [x] The open deltas of `replace-health-probe` and `fewer-charging-writes` name the command write
+- [x] Issue 59 records Easee's answer; version 3.4.4
+- [ ] After a test build on a hub with a charger (issue 59): a current write is answered 200 or 202 and echoed by observation 48; `cmd.charge.stop` then `cmd.charge.start` resumes charging; a sub-minimum value pauses and the next valid value resumes; after a replug the first value is written and echoed

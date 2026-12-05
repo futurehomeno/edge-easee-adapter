@@ -31,8 +31,8 @@ const (
 	maxMissingSelectedRetries = 3
 	// maxAutoSelected caps how many chargers an unconfigured install auto-selects.
 	maxAutoSelected = 10
-	// chargersCacheTTL lets the app's back-to-back manifest polls share one fetch; Easee answers 429 otherwise.
-	chargersCacheTTL = 10 * time.Second
+	// Easee allows two GET /api/chargers a minute.
+	chargersCacheTTL = time.Minute
 
 	blockConfiguration    = "configuration"
 	configSelectedDevices = "selected_devices"
@@ -207,7 +207,7 @@ func (a *application) Configure(model any) error {
 		return fmt.Errorf("configure: invalid config model type %T", model)
 	}
 
-	chargers, err := a.client.Chargers()
+	chargers, err := a.cachedChargers()
 	if err != nil {
 		return fmt.Errorf("configure: fetch available chargers: %w", err)
 	}
@@ -291,6 +291,8 @@ func (a *application) RefreshToken() {
 
 func (a *application) Uninstall() error {
 	log.Info("[app] Uninstall requested: destroying things and resetting config")
+	// Deferred: a concurrent manifest may cache the old account's chargers while the steps below run.
+	defer a.dropCachedChargers()
 
 	// Every step runs even if an earlier one fails: credentials live in their own secrets
 	// store, so a failed config reset must not leave the Easee tokens on the hub.
@@ -326,14 +328,17 @@ func (a *application) Uninstall() error {
 
 func (a *application) Login(credentials *cliffApp.LoginCredentials) error {
 	defer func() { _ = a.Check() }()
-	// Deferred: a concurrent manifest may cache the old account's chargers while auth.Login runs.
-	defer a.dropCachedChargers()
 
 	if err := a.auth.Login(credentials.Username, credentials.Password); err != nil {
-		a.lifecycle.MarkNotConfigured()
+		if a.credentials.Credentials().Empty() {
+			a.lifecycle.MarkNotConfigured()
+		}
 
-		return fmt.Errorf("failed to login as '%s': %w", credentials.Username, err)
+		return fmt.Errorf("failed to login: %w", err)
 	}
+
+	// After auth.Login, not before: a concurrent manifest may cache the old account's chargers while it runs.
+	a.dropCachedChargers()
 
 	if err := a.configureChargers(a.cfgService.SelectedDevices()); err != nil {
 		a.lifecycle.MarkNotConfigured()
@@ -457,7 +462,7 @@ func (a *application) Logout() error {
 // configureChargers reconciles things with the selected chargers, fetching the list first
 // so the selection policy below can reason about what Easee currently reports.
 func (a *application) configureChargers(selected selection.Selection) error {
-	chargers, err := a.client.Chargers()
+	chargers, err := a.cachedChargers()
 	if err != nil {
 		return fmt.Errorf("fetch available chargers: %w", err)
 	}
@@ -507,6 +512,9 @@ func (a *application) reconcileChargers(chargers []model.Charger, selected selec
 		slices.Sort(missing)
 
 		if attempt, exhausted := a.tickMissingBudget(strings.Join(missing, ",")); !exhausted {
+			// Each attempt must judge a fresh list, or one cached response spends the whole budget.
+			a.dropCachedChargers()
+
 			return fmt.Errorf("%w: selected devices %v not found in chargers list; refusing partial re-seed (%d/%d)",
 				errMissingSelected, missing, attempt, maxMissingSelectedRetries)
 		}
