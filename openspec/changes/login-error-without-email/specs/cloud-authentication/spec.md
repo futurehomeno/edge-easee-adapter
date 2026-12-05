@@ -6,8 +6,8 @@ fails and the credential store holds no session, or the chargers cannot be regis
 configured (app health not configured, config not configured, disconnected, not authenticated) and the error SHALL be
 returned. When the login fails while a session is stored, the app SHALL keep its state and the error SHALL be
 returned: the authenticator stores nothing on a failure, so the stored session and the SignalR client keep working,
-and `cmd.auth.logout` is the route that ends a session. The returned error SHALL NOT contain the username, which is
-the account e-mail and would otherwise reach the hub log. On success the app SHALL be marked running (configured,
+and `cmd.auth.logout` is the route that ends a session. The app SHALL NOT add the username to the returned error:
+it is the account e-mail and would otherwise reach the hub log. On success the app SHALL be marked running (configured,
 authenticated, connected) and then ping Easee with `GET /api/accounts/profile`, so a failed ping leaves it
 authenticated but disconnected.
 
@@ -26,7 +26,7 @@ authenticated but disconnected.
   error is returned
 
 #### Scenario: login error carries no e-mail
-- **WHEN** the authenticator refuses a login for `jane@example.com`
+- **WHEN** the authenticator refuses a login for `jane@example.com` with a cause that does not contain the address
 - **THEN** the returned error names the cause and does not contain `jane@example.com`
 
 #### Scenario: chargers cannot be registered
