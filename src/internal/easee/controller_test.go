@@ -71,6 +71,15 @@ func newTestController(
 		keepUserStop(m)
 	}
 
+	// A stop reads the reported state; a test that sets it has registered it already.
+	if cacheMock != nil {
+		for method, value := range map[string]any{"ChargerState": chargepoint.StateUnknown, "TotalPower": 0.0} {
+			if !slices.ContainsFunc(cacheMock.ExpectedCalls, func(c *mock.Call) bool { return c.Method == method }) {
+				cacheMock.On(method).Return(value, time.Time{}).Maybe()
+			}
+		}
+	}
+
 	storage := fakes.NewConfigStorage(t, cfg, config.Factory)
 	cfgService := config.NewService(storage)
 
@@ -114,11 +123,11 @@ func newLiveCacheController(t *testing.T, c cache.Cache, clientMock *mockapi.Cli
 
 // keepUserStop lets a mocked storage hold the user-stop mark, so every test runs under the rule that a stop holds.
 func keepUserStop(m *mockeddb.ChargingSessionStorage) {
-	var at time.Time
+	var stop db.UserStop
 
-	m.On("UserStop", "test-charger").Return(func(string) (time.Time, error) { return at, nil }).Maybe()
+	m.On("UserStop", "test-charger").Return(func(string) (db.UserStop, error) { return stop, nil }).Maybe()
 	m.On("SetUserStop", "test-charger", mock.Anything).
-		Return(func(_ string, v time.Time) error { at = v; return nil }).Maybe()
+		Return(func(_ string, v db.UserStop) error { stop = v; return nil }).Maybe()
 }
 
 func newSessionStorage(t *testing.T) db.ChargingSessionStorage {
@@ -4553,6 +4562,39 @@ func TestController_UserStop_SurvivesARestart(t *testing.T) {
 	require.NoError(t, restarted.SetChargepointOfferedCurrent(14))
 
 	clientMock.AssertNotCalled(t, "UpdateDynamicCurrent", mock.Anything, mock.Anything)
+}
+
+// A stop on a charger already stopped is acted on at once, so a resume from the Easee app ends it.
+func TestController_UserStop_ActedWhenTheChargerIsAlreadyStopped(t *testing.T) {
+	for _, tt := range []struct {
+		state chargepoint.State
+		acted bool
+	}{
+		{chargepoint.StateReadyToCharge, true},
+		{chargepoint.StateSuspendedByEV, true},
+		{chargepoint.StateFinished, true},
+		{chargepoint.StateCharging, false},
+		{chargepoint.StateRequesting, false},
+		{chargepoint.StateUnknown, false},
+	} {
+		t.Run(string(tt.state), func(t *testing.T) {
+			clientMock := mockapi.NewClient(t)
+			clientMock.On("StopCharging", "test-charger").Return(nil).Once()
+
+			cacheMock := mockedcache.NewCache(t)
+			cacheMock.On("ChargerState").Return(tt.state, time.Now())
+			cacheMock.On("TotalPower").Return(0.0, time.Time{})
+
+			storage := newSessionStorage(t)
+			ctrl := newTestController(t, nil, cacheMock, clientMock, storage, minCurrentConfig())
+			require.NoError(t, ctrl.StopChargepointCharging())
+
+			stop, err := storage.UserStop("test-charger")
+			require.NoError(t, err)
+			assert.True(t, stop.On())
+			assert.Equal(t, tt.acted, stop.Acted)
+		})
+	}
 }
 
 // The charger still reports charging until Easee acts on the stop; a bounce would resume it.

@@ -2299,23 +2299,29 @@ func TestObservationsHandler_OnlyAnAcceptedModeThreeIsTheAdapters(t *testing.T) 
 func TestObservationsHandler_ChargerStateAfterTheStopEndsAUserStop(t *testing.T) {
 	t.Parallel()
 
-	stoppedAt := time.Now().Add(-time.Minute)
+	// The hub clock runs 2 minutes ahead of Easee's: the clocks are never compared.
+	stoppedAt := time.Now().Add(2 * time.Minute)
 
 	tests := []struct {
-		name  string
-		state model.ChargerState
-		at    time.Time
-		ends  bool
+		name   string
+		acted  bool
+		states []model.ChargerState
+		ends   bool
 	}{
-		{"unplugged", model.ChargerStateDisconnected, stoppedAt.Add(time.Second), true},
-		{"charging started elsewhere", model.ChargerStateCharging, stoppedAt.Add(time.Second), true},
-		{"charging observed before the stop", model.ChargerStateCharging, stoppedAt.Add(-time.Second), false},
-		{"offline", model.ChargerStateOffline, stoppedAt.Add(time.Second), false},
-		{"error", model.ChargerStateError, stoppedAt.Add(time.Second), false},
-		{"completed", model.ChargerStateCompleted, stoppedAt.Add(time.Second), false},
-		{"awaiting authentication", model.ChargerStateAwaitingAuthentication, stoppedAt.Add(time.Second), false},
-		{"de-authenticating", model.ChargerStateDeAuthenticating, stoppedAt.Add(time.Second), false},
-		{"unknown", model.ChargerStateUnknown, stoppedAt.Add(time.Second), false},
+		{"unplugged", false, []model.ChargerState{model.ChargerStateDisconnected}, true},
+		{"charging resumed elsewhere", true, []model.ChargerState{model.ChargerStateCharging}, true},
+		{"charging before Easee acted on the stop", false, []model.ChargerState{model.ChargerStateCharging}, false},
+		{"paused, then charging", false, []model.ChargerState{model.ChargerStateAwaitingStart, model.ChargerStateCharging}, true},
+		{"car suspended, then charging", false, []model.ChargerState{model.ChargerStateReadyToCharge, model.ChargerStateCharging}, true},
+		{"completed, then charging", false, []model.ChargerState{model.ChargerStateCompleted, model.ChargerStateCharging}, true},
+		{"offline, then charging", false, []model.ChargerState{model.ChargerStateOffline, model.ChargerStateCharging}, false},
+		{"error, then charging", false, []model.ChargerState{model.ChargerStateError, model.ChargerStateCharging}, false},
+		{"offline", true, []model.ChargerState{model.ChargerStateOffline}, false},
+		{"error", true, []model.ChargerState{model.ChargerStateError}, false},
+		{"completed", true, []model.ChargerState{model.ChargerStateCompleted}, false},
+		{"awaiting authentication", true, []model.ChargerState{model.ChargerStateAwaitingAuthentication}, false},
+		{"de-authenticating", true, []model.ChargerState{model.ChargerStateDeAuthenticating}, false},
+		{"unknown", true, []model.ChargerState{model.ChargerStateUnknown}, false},
 	}
 
 	for _, tt := range tests {
@@ -2326,10 +2332,65 @@ func TestObservationsHandler_ChargerStateAfterTheStopEndsAUserStop(t *testing.T)
 			require.NoError(t, err)
 
 			storage := db.NewSessionStorage(fileDB)
-			require.NoError(t, storage.SetUserStop(testChargerID, stoppedAt))
+			require.NoError(t, storage.SetUserStop(testChargerID, db.UserStop{At: stoppedAt, Acted: tt.acted}))
 
 			c := cache.NewCache(testChargerID)
-			c.SetChargerState(chargepoint.StateReadyToCharge, stoppedAt.Add(-time.Hour))
+			c.SetChargerState(chargepoint.StateRequesting, time.Now().Add(-time.Hour))
+
+			srv := mockedchargepoint.NewService(t)
+			srv.On("Name").Return(chargepoint.Chargepoint).Maybe()
+			srv.On("SendStateReport", false).Return(true, nil).Maybe()
+
+			handler, err := signalr.NewObservationsHandler(&phaseThing{srv: srv}, c, nil, storage, testChargerID, nil, nil)
+			require.NoError(t, err)
+
+			for i, state := range tt.states {
+				require.NoError(t, handler.HandleObservation(model.Observation{
+					ID: model.ChargerOPState, ChargerID: testChargerID, DataType: model.ObservationDataTypeInteger,
+					Timestamp: time.Now().Add(time.Duration(i) * time.Second), Value: strconv.Itoa(int(state)),
+				}))
+			}
+			flushReports(t, handler)
+
+			stop, err := storage.UserStop(testChargerID)
+			require.NoError(t, err)
+			assert.Equal(t, tt.ends, !stop.On())
+		})
+	}
+}
+
+// stopMeanwhile lands a newer stop just before the handler ends the older one.
+type stopMeanwhile struct {
+	db.ChargingSessionStorage
+	newer db.UserStop
+}
+
+func (s stopMeanwhile) EndUserStop(chargerID string, at time.Time, unplugged bool) error {
+	if err := s.SetUserStop(chargerID, s.newer); err != nil {
+		return err
+	}
+
+	return s.ChargingSessionStorage.EndUserStop(chargerID, at, unplugged)
+}
+
+func TestObservationsHandler_AStopMadeWhileAnObservationEndsTheOlderOneHolds(t *testing.T) {
+	t.Parallel()
+
+	for _, state := range []model.ChargerState{model.ChargerStateDisconnected, model.ChargerStateCharging} {
+		t.Run(state.Str(), func(t *testing.T) {
+			t.Parallel()
+
+			fileDB, err := database.NewDatabase(t.TempDir())
+			require.NoError(t, err)
+
+			storage := stopMeanwhile{
+				ChargingSessionStorage: db.NewSessionStorage(fileDB),
+				newer:                  db.UserStop{At: time.Now().Add(time.Hour), Acted: true},
+			}
+			require.NoError(t, storage.SetUserStop(testChargerID, db.UserStop{At: time.Now(), Acted: true}))
+
+			c := cache.NewCache(testChargerID)
+			c.SetChargerState(chargepoint.StateReadyToCharge, time.Now().Add(-time.Hour))
 
 			srv := mockedchargepoint.NewService(t)
 			srv.On("Name").Return(chargepoint.Chargepoint).Maybe()
@@ -2340,13 +2401,14 @@ func TestObservationsHandler_ChargerStateAfterTheStopEndsAUserStop(t *testing.T)
 
 			require.NoError(t, handler.HandleObservation(model.Observation{
 				ID: model.ChargerOPState, ChargerID: testChargerID, DataType: model.ObservationDataTypeInteger,
-				Timestamp: tt.at, Value: strconv.Itoa(int(tt.state)),
+				Timestamp: time.Now(), Value: strconv.Itoa(int(state)),
 			}))
 			flushReports(t, handler)
 
-			at, err := storage.UserStop(testChargerID)
+			stop, err := storage.UserStop(testChargerID)
 			require.NoError(t, err)
-			assert.Equal(t, tt.ends, at.IsZero())
+			assert.True(t, storage.newer.At.Equal(stop.At), "the newer stop was lost")
+			assert.True(t, stop.Acted)
 		})
 	}
 }

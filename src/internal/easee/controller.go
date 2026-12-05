@@ -1015,12 +1015,12 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 		return errors.New("invalid start current")
 	}
 
-	stoppedAt, err := c.sessionStorage.UserStop(c.chargerID)
+	stop, err := c.sessionStorage.UserStop(c.chargerID)
 	if err != nil {
 		return err
 	}
 
-	if err := c.sessionStorage.SetUserStop(c.chargerID, time.Time{}); err != nil {
+	if err := c.sessionStorage.SetUserStop(c.chargerID, db.UserStop{}); err != nil {
 		return err
 	}
 
@@ -1033,7 +1033,7 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 	// dedup-suppressing the call would leave the charger stopped.
 	_, confirmed, err := c.setOfferedCurrent(startCurrent, true)
 	if err != nil {
-		return errors.Join(err, c.sessionStorage.SetUserStop(c.chargerID, stoppedAt))
+		return errors.Join(err, c.sessionStorage.SetUserStop(c.chargerID, stop))
 	}
 
 	c.offeredPause.Store(false)
@@ -1057,7 +1057,9 @@ func (c *controller) StartChargepointCharging(settings *chargepoint.ChargingSett
 func (c *controller) StopChargepointCharging() error {
 	c.offeredPause.Store(false)
 
-	if err := c.sessionStorage.SetUserStop(c.chargerID, clock.Now()); err != nil {
+	// A charger already stopped will not report a stop: its next charging is the user's resume.
+	acted := model.IsStoppedState(cache.ReportedState(c.cache))
+	if err := c.sessionStorage.SetUserStop(c.chargerID, db.UserStop{At: clock.Now(), Acted: acted}); err != nil {
 		return err
 	}
 
@@ -1067,9 +1069,9 @@ func (c *controller) StopChargepointCharging() error {
 }
 
 func (c *controller) userStopped() (bool, error) {
-	at, err := c.sessionStorage.UserStop(c.chargerID)
+	stop, err := c.sessionStorage.UserStop(c.chargerID)
 
-	return !at.IsZero(), err
+	return stop.On(), err
 }
 
 func (c *controller) ChargepointCurrentSessionReport() (*chargepoint.SessionReport, error) {

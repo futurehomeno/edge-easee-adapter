@@ -377,6 +377,11 @@ func (s ChargerState) ToFimpState() chargepoint.State {
 	return chargepoint.StateUnknown
 }
 
+// IsStoppedState tells a charger that has stopped charging with the car still plugged in.
+func IsStoppedState(s chargepoint.State) bool {
+	return s == chargepoint.StateReadyToCharge || s == chargepoint.StateSuspendedByEV || s == chargepoint.StateFinished
+}
+
 func (s ChargerState) IsSessionFinished() bool {
 	switch s { //nolint:exhaustive
 	case ChargerStateUnknown,
