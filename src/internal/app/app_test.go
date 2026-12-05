@@ -1434,6 +1434,27 @@ func TestApplication_Login_ChargerDetailsFailureKeepsSelection(t *testing.T) {
 	assert.Equal(t, selected, cfg.SelectedDevices(), "a failed detail fetch must not widen the selection to every charger")
 }
 
+func TestApplication_Login_ErrorOmitsUsername(t *testing.T) {
+	t.Parallel()
+
+	clientMock := mockapi.NewClient(t)
+	clientMock.On("Ping").Return(nil).Maybe()
+
+	authMock := mockapi.NewAuthenticator(t)
+	authMock.On("Login", "jane@example.com", "password").Return(errors.New("bad password"))
+
+	application := app.New(
+		mockedadapter.NewAdapter(t), config.NewService(fakes.NewConfigStorage(t, &config.Config{}, config.Factory)),
+		lifecycle.New(nil), nil, clientMock, authMock, mocksignalr.NewClient(t),
+		newCredentialsStore(t, config.Credentials{AccessToken: "token", RefreshToken: "refresh"}),
+		nil,
+	)
+
+	err := application.Login(&cliffApp.LoginCredentials{Username: "jane@example.com", Password: "password"})
+	require.ErrorContains(t, err, "bad password")
+	assert.NotContains(t, err.Error(), "jane@example.com")
+}
+
 // An upgrade that happens while logged out never reaches the boot-time adoption, so the
 // first login must adopt before the cap runs - otherwise chargers this hub already had,
 // but which sit outside the first maxAutoSelected of the account, are destroyed.
